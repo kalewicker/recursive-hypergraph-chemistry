@@ -48,3 +48,5 @@ E05 enables paid bindings, one-hop signals, resource transfers, and local schedu
 ```sh
 sbcl --noinform --script scripts/rhg.lisp run --config configs/E05.sexp
 ```
+
+The [M4.5 viability report](docs/physics-viability.md) records the full B1 seed sweep, fossil controls, and decoder assay. The registered gates passed at 21 upkeep epochs. The reference uses the existing v0.2 costs, 64 U per source per fast epoch, and strict decoding.

@@ -107,3 +107,7 @@ Mailbox and pool writes stage together with graph edits. A failed later instruct
 The E05 profile enables the new opcodes and interior scheduling. The scheduler samples uniformly across the active root and interior anchors. For an interior anchor, eligible carriers come from the anchor's own scope within two hyperedge hops, with up to `:interior-contacts` additional local vertices sampled without replacement. The candidate list is sorted by slot ID before matching. Failure to contact a carrier records `:no-carrier`. The fourth value of `step-world` identifies the enclosing scope path of a scoped attempt.
 
 F07 exercises a paid relay through two membranes in both directions. The authored scheduler fixture receives a signal through a local contact and checks that a disconnected anchor without contact sampling cannot execute the receive. It also verifies replay with the scope path included. The E05 engineering smoke uses seed 101 and 16,384 attempts. It reached 56 shells and maximum shell depth one, with zero attempts scheduled inside shells. Coordinated capability and longer viability depend on the later experiments.
+
+The fifth value of `step-world` reports active energy produced by source recycling during the attempt. It is zero away from a fast epoch boundary. The readout leaves the simulation and checkpoint state unchanged.
+
+The [M4.5 viability result](physics-viability.md) records the freeze of the v0.2 cost table and strict reference decoder. The reference source ceiling is 64 U per source per fast epoch.
