@@ -1,7 +1,8 @@
 (defpackage #:rhg.config
   (:use #:cl)
   (:export #:config-error #:read-config #:config-seed #:config-max-attempts #:config-experiment #:config-initialization #:config-upkeep-p #:config-sources
-           #:config-decoder-mode #:config-editable-ribbons-p #:config-interior-contacts))
+           #:config-decoder-mode #:config-editable-ribbons-p #:config-interior-contacts
+           #:config-composition #:config-cache-p))
 
 (in-package #:rhg.config)
 
@@ -10,7 +11,7 @@
   (:report (lambda (condition stream)
              (princ (config-error-reason condition) stream))))
 
-(defstruct (config (:constructor %make-config (experiment seed max-attempts initialization upkeep-p sources decoder-mode editable-ribbons-p interior-contacts)))
+(defstruct (config (:constructor %make-config (experiment seed max-attempts initialization upkeep-p sources decoder-mode editable-ribbons-p interior-contacts composition cache-p)))
   (experiment "E00" :type string :read-only t)
   (seed 0 :type rhg.util:u64 :read-only t)
   (max-attempts 0 :type rhg.util:u64 :read-only t)
@@ -19,12 +20,14 @@
   (sources :heterogeneous :read-only t)
   (decoder-mode :strict :read-only t)
   (editable-ribbons-p t :type boolean :read-only t)
-  (interior-contacts 0 :type (integer 0 8) :read-only t))
+  (interior-contacts 0 :type (integer 0 8) :read-only t)
+  (composition :calls :type (member :calls :expanded) :read-only t)
+  (cache-p t :type boolean :read-only t))
 
 (defparameter *field-types*
   '((:schema (eql 2))
     (:experiment (satisfies experiment-p))
-    (:initialization (member :b0 :fixed-ribbons :b1))
+    (:initialization (member :b0 :fixed-ribbons :b1 :composition))
     (:seed rhg.util:u64)
     (:atoms (member 0 256))
     (:matter (member 0 1280 1600))
@@ -34,10 +37,12 @@
     (:sources (member :heterogeneous :uniform))
     (:decoder-mode (member :strict :forgiving))
     (:editable-ribbons boolean)
-    (:interior-contacts (integer 0 8))))
+    (:interior-contacts (integer 0 8))
+    (:composition (member :calls :expanded))
+    (:cache boolean)))
 
 (defun experiment-p (value)
-  (member value '("E00" "E01" "E02" "E04" "E05") :test #'equal))
+  (member value '("E00" "E01" "E02" "E03" "E04" "E05") :test #'equal))
 
 (defun invalid-config (format-string &rest arguments)
   (error 'config-error :reason (apply #'format nil format-string arguments)))
@@ -60,7 +65,7 @@
                  (invalid-config "Invalid value for ~S in the current manifest schema." key))
                (setf (gethash key fields) value)))
     (dolist (field *field-types*)
-      (unless (or (member (first field) '(:upkeep :sources :decoder-mode :editable-ribbons :interior-contacts))
+      (unless (or (member (first field) '(:upkeep :sources :decoder-mode :editable-ribbons :interior-contacts :composition :cache))
                   (nth-value 1 (gethash (first field) fields)))
         (invalid-config "Missing manifest field ~S." (first field))))
     (let* ((experiment (gethash :experiment fields))
@@ -68,14 +73,18 @@
            (inventory (mapcar (lambda (key) (gethash key fields)) '(:atoms :matter :tokens)))
            (profile (cond ((equal experiment "E00") '((0 0 0) :b0))
                           ((equal experiment "E01") '((256 1280 8192) :b0 :fixed-ribbons))
+                          ((equal experiment "E03") '((256 1600 8192) :composition))
                           (t '((256 1600 8192) :b0 :b1)))))
       (unless (and (equal inventory (first profile))
                    (member initialization (rest profile)))
         (invalid-config "Inventory and initialization do not match the ~A profile." experiment))
+      (when (and (nth-value 1 (gethash :composition fields)) (not (equal experiment "E03")))
+        (invalid-config "The composition selector belongs to E03."))
       (%make-config experiment (gethash :seed fields) (gethash :max-attempts fields)
                     initialization (gethash :upkeep fields t) (gethash :sources fields :heterogeneous)
                     (gethash :decoder-mode fields :strict) (gethash :editable-ribbons fields t)
-                    (gethash :interior-contacts fields 0)))))
+                    (gethash :interior-contacts fields 0)
+                    (gethash :composition fields :calls) (gethash :cache fields t)))))
 
 (defun read-config (pathname)
   "Read and validate one literal experiment manifest."

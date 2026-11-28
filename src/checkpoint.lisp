@@ -40,7 +40,7 @@
           (snapshot-mailboxes scope))))
 
 (defun snapshot-world (world)
-  (list :rhg-ribbon-6 (world-width world) (world-height world)
+  (list :rhg-ribbon-7 (world-width world) (world-height world)
         (ledger-matter (world-ledger world)) (ledger-tokens (world-ledger world))
         (world-prng-state world) (world-attempt-clock world) (world-fast-epoch world)
         (world-outcomes world) (map 'list #'snapshot-patch (world-patches world))
@@ -52,7 +52,8 @@
               (world-ribbon-event-count world) (world-ribbon-events world)
               (coerce (world-ribbon-origin-counts world) 'list) (world-hierarchy-p world)
               (world-interfaces-p world) (snapshot-mailboxes (world-root world))
-              (world-interior-contacts world) (world-scoped-attempts world))))
+              (world-interior-contacts world) (world-scoped-attempts world)
+              (world-calls-p world) (world-cache-p world) (world-call-metrics world))))
 
 (defun snapshot-checksum (form)
   (let* ((text (with-standard-io-syntax (write-to-string form :pretty nil :circle t)))
@@ -172,10 +173,10 @@
              (setf (aref mailboxes index) value))))
 
 (defun restore-ribbon-carrier (form version)
-  (unless (member version '(:rhg-ribbon-3 :rhg-ribbon-4 :rhg-ribbon-5 :rhg-ribbon-6))
+  (unless (member version '(:rhg-ribbon-3 :rhg-ribbon-4 :rhg-ribbon-5 :rhg-ribbon-6 :rhg-ribbon-7))
     (return-from restore-ribbon-carrier (restore-legacy-carrier form version)))
   (destructuring-bind (tokens links bindings misses revision pool &optional mailboxes) form
-    (assert (= (length bindings) (if (eq version :rhg-ribbon-6) +port-slots+ 2)))
+    (assert (= (length bindings) (if (member version '(:rhg-ribbon-6 :rhg-ribbon-7)) +port-slots+ 2)))
     (check-type misses (integer 0 3))
     (check-type revision (integer 0))
     (let* ((vertex-capacity (length (third tokens)))
@@ -187,7 +188,7 @@
            (carrier (make-carrier scope (empty-bindings) (restore-patch pool))))
       (restore-table vertices tokens :vertex
                      (lambda (ref token)
-                       (if (member version '(:rhg-ribbon-5 :rhg-ribbon-6))
+                       (if (member version '(:rhg-ribbon-5 :rhg-ribbon-6 :rhg-ribbon-7))
                            (restore-scoped-vertex ref token version (lambda (patch) (eql patch 0)))
                            (progn (check-type token (unsigned-byte 7)) (token-vertex ref token)))))
       (restore-edge-table scope links (lambda (payer) (eql payer 0)))
@@ -212,16 +213,17 @@
                           (ribbon-state nil ribbon-state-supplied-p))
       form
     (let ((legacy (eq version :rhg-fixed-1))
-          (has-ribbon-state (not (null (member version '(:rhg-ribbon-4 :rhg-ribbon-5 :rhg-ribbon-6))))))
+          (has-ribbon-state (not (null (member version '(:rhg-ribbon-4 :rhg-ribbon-5 :rhg-ribbon-6 :rhg-ribbon-7))))))
       (unless (and (eq has-ribbon-state ribbon-state-supplied-p)
                    (or (and legacy (not upkeep-supplied-p))
-                       (and (member version '(:rhg-fixed-2 :rhg-ribbon-3 :rhg-ribbon-4 :rhg-ribbon-5 :rhg-ribbon-6))
+                       (and (member version '(:rhg-fixed-2 :rhg-ribbon-3 :rhg-ribbon-4 :rhg-ribbon-5 :rhg-ribbon-6 :rhg-ribbon-7))
                             upkeep-supplied-p counts-supplied-p)))
         (error "Unsupported checkpoint version or shape."))
       (check-type attempt rhg.util:u64)
       (check-type epoch rhg.util:u64)
       (assert (= epoch (floor attempt +fast-epoch-attempts+)))
-      (destructuring-bind (mode editable event-count events origin-counts &optional hierarchy interfaces mailboxes (contacts 0) (scoped-attempts 0))
+      (destructuring-bind (mode editable event-count events origin-counts &optional hierarchy interfaces mailboxes (contacts 0) (scoped-attempts 0)
+                             calls (cache t) call-metrics)
           (if has-ribbon-state ribbon-state '(:strict t 0 nil (0 0 0)))
         (check-type event-count (integer 0))
         (check-type scoped-attempts rhg.util:u64)
@@ -232,7 +234,18 @@
         (assert (= event-count (reduce #'+ origin-counts)))
         (let ((world (make-flat-world :width width :height height :seed seed :upkeep upkeep
                                       :decoder-mode mode :editable-ribbons editable :hierarchy hierarchy :interfaces interfaces :interior-contacts contacts
+                                      :calls calls :cache cache
                                       :reserves (list (list 0 matter tokens 0)))))
+          (when call-metrics
+            (destructuring-bind (&key committed-calls peak-frames match-checks vm-instructions) call-metrics
+              (check-type committed-calls (integer 0))
+              (check-type peak-frames (integer 0 8))
+              (check-type match-checks (integer 0))
+              (check-type vm-instructions (integer 0))
+              (setf (world-committed-calls world) committed-calls
+                    (world-peak-call-depth world) peak-frames
+                    (world-match-checks world) match-checks
+                    (world-vm-instructions world) vm-instructions)))
           (setf (world-ribbon-event-count world) (- event-count (length events)))
           (dolist (event events)
             (publish-ribbon-event world event))

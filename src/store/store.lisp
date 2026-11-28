@@ -7,7 +7,8 @@
            #:world-outcomes #:active-anchor-count #:physical-inventory
            #:world-fast-epoch #:world-upkeep-epoch #:world-maintenance
            #:world-upkeep-enabled-p #:checkpoint-world #:restore-world
-           #:world-decoder-mode #:world-editable-ribbons-p #:world-hierarchy-p #:world-interfaces-p #:world-containment-depth #:world-scoped-attempts #:world-ribbon-events #:world-ribbon-event-count
+           #:world-decoder-mode #:world-editable-ribbons-p #:world-calls-p #:world-cache-p #:world-call-metrics
+           #:world-hierarchy-p #:world-interfaces-p #:world-containment-depth #:world-scoped-attempts #:world-ribbon-events #:world-ribbon-event-count
            #:world-ribbon-origin-count
            #:begin-tx #:commit-tx #:abort-tx #:transact
            #:tx-flip #:tx-set-bit #:tx-new-atom #:tx-delete-atom
@@ -20,6 +21,9 @@
 (defconstant +primitive-ports+ 4)
 (defconstant +port-slots+ 8)
 (defconstant +edit-limit+ 32)
+(defconstant +match-limit+ 256)
+(defconstant +vm-limit+ 512)
+(defconstant +call-depth-limit+ 8)
 (defconstant +patch-cap+ 64)
 
 (defstruct (handle (:constructor make-handle (id generation kind)))
@@ -80,7 +84,7 @@
   (version 0 :type (integer 0))
   ;; Cached strict decode. Maintenance invalidates it when incidence changes.
   (program :unread)
-  program-mode program-hierarchy-p program-interfaces-p)
+  program-key)
 
 (defstruct (ledger (:constructor make-ledger (matter tokens)))
   (matter 0 :type (integer 0) :read-only t)
@@ -92,7 +96,7 @@
 (defconstant +ribbon-event-window+ 256)
 (defparameter *ribbon-event-origins* #(:endogenous :fixture :maintenance))
 
-(defstruct (world (:constructor %make-world (prng width height patches root ledger upkeep-enabled-p decoder-mode editable-ribbons-p hierarchy-p interfaces-p interior-contacts)))
+(defstruct (world (:constructor %make-world (prng width height patches root ledger upkeep-enabled-p decoder-mode editable-ribbons-p hierarchy-p interfaces-p interior-contacts calls-p cache-p)))
   (prng (rhg.util:make-prng 0) :type rhg.util:prng :read-only t)
   (attempt-clock 0 :type rhg.util:u64)
   (fast-epoch 0 :type rhg.util:u64)
@@ -104,6 +108,12 @@
   (interfaces-p nil :type boolean :read-only t)
   (interior-contacts 0 :type (integer 0 8) :read-only t)
   (scoped-attempts 0 :type rhg.util:u64)
+  (calls-p nil :type boolean :read-only t)
+  (cache-p t :type boolean :read-only t)
+  (match-checks 0 :type (integer 0))
+  (vm-instructions 0 :type (integer 0))
+  (committed-calls 0 :type (integer 0))
+  (peak-call-depth 0 :type (integer 0 8))
   (ribbon-event-count 0 :type (integer 0))
   (ribbon-origin-counts (make-array (length *ribbon-event-origins*) :initial-element 0))
   (ribbon-event-window (make-array +ribbon-event-window+ :initial-element nil))
@@ -111,7 +121,7 @@
   scratch schedule
   (outcome-counts (make-hash-table :test #'eq)))
 
-(defun make-flat-world (&key (width 16) (height 16) (seed 0) reserves (upkeep t) (decoder-mode :strict) (editable-ribbons t) hierarchy interfaces (interior-contacts 0))
+(defun make-flat-world (&key (width 16) (height 16) (seed 0) reserves (upkeep t) (decoder-mode :strict) (editable-ribbons t) hierarchy interfaces (interior-contacts 0) calls (cache t))
   "Create a root grid. Each reserve is (row-major patch-id matter active spent)."
   (check-type width (integer 1 256))
   (check-type height (integer 1 256))
@@ -122,6 +132,8 @@
   (check-type hierarchy boolean)
   (check-type interfaces boolean)
   (check-type interior-contacts (integer 0 8))
+  (check-type calls boolean)
+  (check-type cache boolean)
   (let ((patches (make-array (* width height)))
         (configured (make-hash-table))
         (matter 0)
@@ -147,7 +159,7 @@
                   (make-entity-table capacity) (make-entity-table capacity)
                   (make-array (* +port-slots+ capacity) :initial-element nil))))
       (%make-world (rhg.util:make-prng seed) width height patches root
-                   (make-ledger matter tokens) upkeep decoder-mode editable-ribbons hierarchy interfaces interior-contacts))))
+                   (make-ledger matter tokens) upkeep decoder-mode editable-ribbons hierarchy interfaces interior-contacts calls cache))))
 
 (defun world-vertices (world)
   (scope-vertices (world-root world)))
@@ -327,6 +339,12 @@
 (defun carrier-identity (row)
   (when row
     (append (ref-identity (vertex-handle row)) (list (carrier-version (vertex-carrier row))))))
+
+(defun world-call-metrics (world)
+  (list :committed-calls (world-committed-calls world)
+        :peak-frames (world-peak-call-depth world)
+        :match-checks (world-match-checks world)
+        :vm-instructions (world-vm-instructions world)))
 
 (defun world-ribbon-origin-count (world origin)
   (aref (world-ribbon-origin-counts world) (position origin *ribbon-event-origins*)))

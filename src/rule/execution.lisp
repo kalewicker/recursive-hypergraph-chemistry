@@ -2,16 +2,37 @@
 
 (defstruct (rule-instruction (:constructor instruction (opcode flag operands)))
   opcode flag operands)
-(defstruct (ribbon-program (:constructor make-program (binders tests actions)))
-  binders tests actions)
+(defstruct (ribbon-program (:constructor make-program (binders tests code action-count)))
+  binders tests
+  (code (make-array 0 :element-type 'rhg.util:u8) :type (simple-array rhg.util:u8 (*)))
+  (action-count 0 :type (integer 0 16)))
 
-(defun ribbon-section (opcode &optional hierarchy interfaces)
+(defconstant +ribbon-isa+ 2)
+
+(defun compile-actions (instructions)
+  ;; Each action stores a packed opcode, an operand count, and its operands.
+  (let ((bytes (make-array (loop for item in instructions
+                                 sum (+ 2 (length (rule-instruction-operands item))))
+                           :element-type 'rhg.util:u8))
+        (cursor 0))
+    (dolist (item instructions bytes)
+      (let ((args (rule-instruction-operands item)))
+        (setf (aref bytes cursor) (logior (rule-instruction-opcode item)
+                                         (ash (rule-instruction-flag item) 6))
+              (aref bytes (1+ cursor)) (length args))
+        (incf cursor 2)
+        (dolist (arg args)
+          (setf (aref bytes cursor) arg)
+          (incf cursor))))))
+
+(defun ribbon-section (opcode &optional hierarchy interfaces calls)
   (cond ((<= 2 opcode 5) :binder)
         ((or (= opcode 6) (and interfaces (= opcode 7))) :edge)
         ((<= 8 opcode #x0F) :guard)
         ((or (member opcode '(#x10 #x11 #x12 #x13 #x14 #x15 #x16 #x1F #x20 #x23))
              (and hierarchy (member opcode '(#x1B #x1C)))
-             (and interfaces (member opcode '(#x17 #x18 #x19 #x1A #x1D #x1E)))) :action)))
+             (and interfaces (member opcode '(#x17 #x18 #x19 #x1A #x1D #x1E)))
+             (and calls (member opcode '(#x21 #x22)))) :action)))
 
 (defun ribbon-operand-kinds (opcode flag)
   (case opcode
@@ -22,9 +43,10 @@
     (#x1E '(outer))
     ((#x0B #x0C #x10 #x11 #x12 #x14 #x1C #x23) '(v))
     ((#x1F #x20) '(v v v))
+    (#x21 '(v v))
     (#x1B '(v v p))))
 
-(defun decode-strict-ribbon (bytes &optional hierarchy interfaces)
+(defun decode-strict-ribbon (bytes &optional hierarchy interfaces calls)
   "Decode the implemented subset of the strict v0.2 ISA. Invalid programs are inert."
   (unless (and bytes (plusp (length bytes)) (member (aref bytes 0) '(#x01 #x41)))
     (return-from decode-strict-ribbon nil))
@@ -45,7 +67,7 @@
             for opcode = (logand byte #x3F)
             for flag = (ldb (byte 1 6) byte)
             do (incf cursor)
-               (case (ribbon-section opcode hierarchy interfaces)
+               (case (ribbon-section opcode hierarchy interfaces calls)
                  (:binder
                   (when (or (> section 0) (= bound 8)) (invalid))
                   (push (instruction opcode flag (list bound)) binders)
@@ -70,23 +92,24 @@
                     (push (instruction opcode flag args) actions)))
                  (otherwise (invalid))))
       (unless (and actions (or binders (plusp edges) (= (aref bytes 0) #x41))) (invalid))
-      (make-program
-       (stable-sort (nreverse binders) #'<
-                    :key (lambda (item)
-                           (position (rule-instruction-opcode item) '(5 4 2 3))))
-       (nreverse tests) (nreverse actions)))))
+      (let ((action-count (length actions)))
+        (make-program
+         (stable-sort (nreverse binders) #'<
+                      :key (lambda (item)
+                             (position (rule-instruction-opcode item) '(5 4 2 3))))
+         (nreverse tests) (compile-actions (nreverse actions)) action-count)))))
 
-(defun decode-forgiving-ribbon (bytes &optional hierarchy interfaces)
+(defun decode-forgiving-ribbon (bytes &optional hierarchy interfaces calls)
   "Compile an executable prefix without changing or repairing its physical graph."
   (unless (and bytes (plusp (length bytes)) (member (aref bytes 0) '(#x01 #x41)))
     (return-from decode-forgiving-ribbon nil))
   ;; Strict-valid encodings have the same behavior and search order in both modes.
-  (or (decode-strict-ribbon bytes hierarchy interfaces)
+  (or (decode-strict-ribbon bytes hierarchy interfaces calls)
       (let ((cursor 1) (binders nil) (edges nil) (guards nil) (actions nil))
         (loop while (< cursor (length bytes))
               for byte = (aref bytes cursor)
               for opcode = (logand byte #x3F)
-              for section = (ribbon-section opcode hierarchy interfaces)
+              for section = (ribbon-section opcode hierarchy interfaces calls)
               do (incf cursor)
                  (cond
                    (section
@@ -127,21 +150,27 @@
                   (emit entry)
                   (incf action-count)
                   (when allocates (incf bound))))))
-          (decode-strict-ribbon (coerce (nreverse normalized) 'vector) hierarchy interfaces)))))
+          (decode-strict-ribbon (coerce (nreverse normalized) 'vector) hierarchy interfaces calls)))))
 
-(defun cached-ribbon-program (carrier &optional (mode :strict) hierarchy interfaces)
-  (unless (and (eq mode (carrier-program-mode carrier))
-               (eq hierarchy (carrier-program-hierarchy-p carrier))
-               (eq interfaces (carrier-program-interfaces-p carrier))
-               (not (eq (carrier-program carrier) :unread)))
-    (setf (carrier-program carrier)
-          (ecase mode
-            (:strict (decode-strict-ribbon (walk-ribbon carrier) hierarchy interfaces))
-            (:forgiving (decode-forgiving-ribbon (walk-ribbon-prefix carrier) hierarchy interfaces)))
-          (carrier-program-mode carrier) mode
-          (carrier-program-hierarchy-p carrier) hierarchy
-          (carrier-program-interfaces-p carrier) interfaces))
-  (carrier-program carrier))
+(defun cached-ribbon-program (carrier &optional (mode :strict) hierarchy interfaces calls (cache t))
+  (let ((key (carrier-program-key carrier))
+        (version (carrier-version carrier)))
+    (when (and cache key (not (eq (carrier-program carrier) :unread))
+               (= version (first key))
+               (= +ribbon-isa+ (second key))
+               (eq mode (third key))
+               (eq hierarchy (fourth key))
+               (eq interfaces (fifth key))
+               (eq calls (sixth key)))
+      (return-from cached-ribbon-program (carrier-program carrier)))
+    (let ((program
+            (ecase mode
+              (:strict (decode-strict-ribbon (walk-ribbon carrier) hierarchy interfaces calls))
+              (:forgiving (decode-forgiving-ribbon (walk-ribbon-prefix carrier) hierarchy interfaces calls)))))
+      (when cache
+        (setf (carrier-program carrier) program
+              (carrier-program-key carrier) (list version +ribbon-isa+ mode hierarchy interfaces calls)))
+      program)))
 
 (defun binder-matches-p (item row)
   (let* ((carrier (vertex-carrier row))
@@ -163,30 +192,40 @@
       ((7 #x0A) (list (first args)))
       (otherwise args))))
 
-(defun match-test-p (scope pool item regs)
+(defun matching-vertex (scope overlay ref)
+  (if overlay (projected-vertex overlay ref) (scope-vertex scope ref)))
+
+(defun matching-incidence (scope overlay ref port)
+  (if overlay (projected-port overlay ref port) (scope-incidence scope ref port)))
+
+(defun match-test-p (scope pool item regs overlay)
   (let* ((args (rule-instruction-operands item))
          (op (rule-instruction-opcode item))
          (bit (rule-instruction-flag item))
          (a (and args (aref regs (first args))))
-         (ra (and a (scope-vertex scope a)))
+         (ra (and a (matching-vertex scope overlay a)))
          (xa (and ra (not (vertex-carrier ra)) ra))
          (b (and (member op '(8 9 #x0F)) (aref regs (second args))))
-         (rb (and b (scope-vertex scope b)))
+         (rb (and b (matching-vertex scope overlay b)))
          (xb (and rb (not (vertex-carrier rb)) rb)))
     (ecase op
       (6 (let* ((port (second args))
-                (edge (and (vertex-port-p ra port) (scope-incidence scope a port)))
-                (row (and edge (row-at (scope-edges scope) (handle-id edge)))))
+                (edge (and (vertex-port-p ra port) (matching-incidence scope overlay a port)))
+                (row (when edge
+                       (if overlay
+                           (projected-row (tx-overlay-edges overlay) (scope-edges scope) (handle-id edge))
+                           (row-at (scope-edges scope) (handle-id edge))))))
            (and row (= (length (hedge-endpoints row)) (/ (length args) 2))
                 (= (length (remove-duplicates (test-registers item)
                                               :key (lambda (r) (aref regs r)))) (/ (length args) 2))
                 (loop for (r p) on args by #'cddr
                       for ref = (aref regs r)
-                      always (and (vertex-port-p (scope-vertex scope ref) p)
-                                  (eq edge (scope-incidence scope ref p)))))))
+                      always (and (vertex-port-p (matching-vertex scope overlay ref) p)
+                                  (eq edge (matching-incidence scope overlay ref p)))))))
       (7 (let* ((port (second args))
                 (value (and (vertex-port-p ra port)
-                            (aref (scope-mailboxes scope) (port-index a port)))))
+                            (if overlay (projected-mailbox overlay scope a port)
+                                (aref (scope-mailboxes scope) (port-index a port))))))
            (and value (= bit (logand value 1)))))
       ((8 9) (if (zerop bit)
                  (if (= op 8) (eq a b) (not (eq a b)))
@@ -194,7 +233,9 @@
                                 (/= (vertex-state xa) (vertex-state xb))))))
       (#x0A (let ((port (second args)))
               (and (vertex-port-p ra port)
-                   (eql (not (null (scope-incidence scope a port))) (= bit 1)))))
+                   (eql (not (null (or (matching-incidence scope overlay a port)
+                                       (and overlay (bound-interior-port-p overlay a port)))))
+                        (= bit 1)))))
       (#x0B (and xa (= (vertex-state xa) bit)))
       (#x0C (eql (not (null xa)) (= bit 1)))
       (#x0D (>= (patch-active pool) (if (zerop bit) 16 64)))
@@ -202,7 +243,7 @@
       (#x0F (and xa xb (if (zerop bit) (= (vertex-role xa) (vertex-role xb))
                           (/= (vertex-role xa) (vertex-role xb))))))))
 
-(defun collect-matches (world payer program self anchor candidates &key (fuel 256) (limit 8)
+(defun collect-matches (world payer program self anchor candidates &key (fuel +match-limit+) (limit 8) overlay
                               (scope (world-root world)) (pool (aref (world-patches world) payer)))
   "Return valid register assignments, outcome, and number of candidate checks."
   (let ((regs (make-array 8 :initial-element nil))
@@ -220,7 +261,7 @@
       (push test (aref buckets (reduce #'max (test-registers test) :initial-value 0
                                         :key (lambda (r) (aref depths r))))))
     (labels ((search-depth (binders depth)
-               (when (every (lambda (test) (match-test-p scope pool test regs))
+               (when (every (lambda (test) (match-test-p scope pool test regs overlay))
                             (aref buckets depth))
                  (cond ((null binders)
                         (push (copy-seq regs) matches)
@@ -233,7 +274,7 @@
                               (setf exhausted t)
                               (throw 'match-stop nil))
                             (incf checks)
-                            (let ((row (scope-vertex scope ref)))
+                            (let ((row (matching-vertex scope overlay ref)))
                               (when (and row (not (find ref regs))
                                          (or (not (eq scope (world-root world)))
                                              (patches-local-p world payer (vertex-patch row)))
@@ -245,41 +286,3 @@
     (values (nreverse matches)
             (cond (matches :matched) (exhausted :match-budget) (t :no-match))
             checks)))
-
-(defun execute-ribbon-program (tx program regs)
-  ;; The strict decoder bounds instructions. Each op reserves its own edit cost.
-  (dolist (item (ribbon-program-actions program) :staged)
-    (let* ((args (rule-instruction-operands item))
-           (a (aref regs (first args)))
-           (bit (rule-instruction-flag item))
-           (result
-             (ecase (rule-instruction-opcode item)
-               (#x10 (tx-flip tx a))
-               (#x11 (tx-set-bit tx a bit))
-               (#x12 (tx-set-role tx a bit (aref regs 1)))
-               (#x13 (multiple-value-bind (status ref) (tx-new-atom tx bit)
-                        (when (eq status :staged)
-                          (setf (aref regs (first args)) ref))
-                        status))
-               (#x14 (tx-delete-atom tx a))
-               (#x15 (apply #'tx-add-edge tx
-                            (loop for (r p) on args by #'cddr
-                                  collect (list (aref regs r) p))))
-               (#x16 (tx-delete-edge tx a (second args)))
-               (#x17 (tx-send tx a (second args) bit))
-               (#x18 (tx-recv tx a (second args) bit))
-               (#x19 (tx-transfer tx a (second args) :energy bit))
-               (#x1A (tx-transfer tx a (second args) :matter bit))
-               (#x1D (tx-bind tx (first args) (aref regs (second args)) (third args) bit))
-               (#x1E (tx-unbind tx (first args)))
-               (#x1B (destructuring-bind (slot v1 v2 port) args
-                       (multiple-value-bind (status ref)
-                           (tx-encap2 tx (aref regs v1) (aref regs v2) port bit (aref regs 0))
-                         (when (eq status :staged) (setf (aref regs slot) ref))
-                         status)))
-               (#x1C (tx-release tx a bit (aref regs 0)))
-               (#x1F (tx-edit-data tx a (aref regs (second args)) (aref regs (third args)) bit))
-               (#x20 (tx-copy-slice tx a (aref regs (second args)) (aref regs (third args)) bit))
-               (#x23 (tx-move tx a bit (aref regs 0))))))
-      (unless (eq result :staged)
-        (return result)))))

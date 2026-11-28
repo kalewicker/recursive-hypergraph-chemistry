@@ -18,7 +18,7 @@
     (if (equal experiment "E00")
         (format t "(:experiment ~S :attempts ~D :empty-active-world ~D :commits 0)~%"
                 experiment attempts attempts)
-        (format t "~S~%" (list :experiment experiment :attempts attempts
+        (format t "~S~%" (append (list :experiment experiment :attempts attempts
                                :fast-epochs (rhg.engine:world-fast-epoch world)
                                :upkeep (rhg.engine:world-upkeep-enabled-p world)
                                :upkeep-epochs (rhg.engine:world-upkeep-epoch world)
@@ -32,7 +32,11 @@
                                :scoped-attempts (rhg.engine:world-scoped-attempts world)
                                :containment-depth (rhg.engine:world-containment-depth world)
                                :inventory (multiple-value-list (rhg.engine:physical-inventory world))
-                               :outcomes (rhg.engine:world-outcomes world))))))
+                               :outcomes (rhg.engine:world-outcomes world))
+                          (when (or (rhg.engine:world-calls-p world) (equal experiment "E03"))
+                            (list :calls (rhg.engine:world-calls-p world)
+                                  :cache (rhg.engine:world-cache-p world)
+                                  :call-metrics (rhg.engine:world-call-metrics world))))))))
 
 (defun main (arguments)
   (handler-case

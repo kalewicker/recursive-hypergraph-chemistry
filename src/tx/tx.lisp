@@ -13,6 +13,12 @@
   scope owner owner-row parent-scope parent-owner bindings path
   failure
   (edits 0)
+  (match-left +match-limit+)
+  (vm-left +vm-limit+)
+  (call-depth 0)
+  (calls 0)
+  (peak-frames 0)
+  (active-carriers (make-array +call-depth-limit+ :initial-element nil))
   (vertices (make-tx-layer))
   (edges (make-tx-layer))
   (ports (make-hash-table))
@@ -40,7 +46,12 @@
         (tx-overlay-bindings overlay) nil
         (tx-overlay-anchor overlay) nil
         (tx-overlay-ribbon-events overlay) nil
-        (tx-overlay-edits overlay) 0))
+        (tx-overlay-edits overlay) 0
+        (tx-overlay-match-left overlay) +match-limit+
+        (tx-overlay-vm-left overlay) +vm-limit+
+        (tx-overlay-call-depth overlay) 0
+        (tx-overlay-calls overlay) 0
+        (tx-overlay-peak-frames overlay) 0))
 
 (defun begin-tx (world payer &key actor anchor scope-path)
   "Reserve the world's overlay and pay the 1 U attempt fee at PAYER."
@@ -395,6 +406,7 @@
              (tx-overlay-mailboxes overlay))
     (dolist (event (nreverse (tx-overlay-ribbon-events overlay)))
       (publish-ribbon-event world event))
+    (incf (world-committed-calls world) (tx-overlay-calls overlay))
     (clear-overlay overlay)
     :commit-ok))
 

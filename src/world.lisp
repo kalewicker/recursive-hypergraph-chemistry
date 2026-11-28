@@ -71,20 +71,13 @@
     (unwind-protect
          (let* ((overlay (active-overlay tx))
                 (scope (tx-overlay-scope overlay))
-                (owner (tx-overlay-owner overlay))
-                (carrier (vertex-carrier (scope-vertex scope self)))
-                (program (and (executable-carrier-p carrier)
-                              (cached-ribbon-program carrier
-                                                     (world-decoder-mode world) (world-hierarchy-p world)
-                                                     (world-interfaces-p world)))))
+                (program (executable-program world (scope-vertex scope self))))
            (unless program (return-from ribbon-attempt :invalid-carrier))
-           (multiple-value-bind (matches outcome)
-               (collect-matches world payer program self anchor candidates :scope scope
-                                :pool (if owner (carrier-pool owner) (aref (world-patches world) payer)))
-             (unless matches (return-from ribbon-attempt outcome))
-             (let ((regs (nth (rhg.util:rng-below (world-prng world) (length matches)) matches)))
-               (execute-ribbon-program tx program regs)
-               (commit-tx tx))))
+           (let ((result (run-ribbon-frame tx program self anchor candidates)))
+             (incf (world-match-checks world) (- +match-limit+ (tx-overlay-match-left overlay)))
+             (incf (world-vm-instructions world) (- +vm-limit+ (tx-overlay-vm-left overlay)))
+             (setf (world-peak-call-depth world) (max (world-peak-call-depth world) (tx-overlay-peak-frames overlay)))
+             (if (eq result :staged) (commit-tx tx) result)))
       (abort-tx tx))))
 
 (defun contact-neighbors (scope ref)
@@ -187,9 +180,9 @@
 (defparameter *smoke-seed-patches* '(0 2 8 10))
 
 (defun make-e01-smoke-world (seed &key (fixed-ribbons t) (upkeep t) (sources :heterogeneous)
-                                       (decoder-mode :strict) (editable-ribbons t))
+                                       (decoder-mode :strict) (editable-ribbons t) (cache t))
   (let ((world (make-flat-world :width 4 :height 4 :seed seed :upkeep upkeep
-                                :decoder-mode decoder-mode :editable-ribbons editable-ribbons
+                                :decoder-mode decoder-mode :editable-ribbons editable-ribbons :cache cache
                                 :reserves (loop for patch below 16 collect (list patch 80 192 320)))))
     (populate-ordinary-patches world seed 4)
     (configure-smoke-sources world *smoke-seed-patches* sources)
@@ -201,13 +194,14 @@
     world))
 
 (defun make-e02-smoke-world (seed &key (b1 t) (upkeep t) (sources :heterogeneous)
-                                       (decoder-mode :strict) (editable-ribbons t) hierarchy interfaces (interior-contacts 0))
+                                       (decoder-mode :strict) (editable-ribbons t) hierarchy interfaces (interior-contacts 0) calls (cache t))
   (let* ((matter (loop for patch below 16
                        collect (if (member patch *smoke-seed-patches*) 256 48)))
          ;; Paid ordinary initialization uses 57 U at each patch.
          (world (make-flat-world :width 4 :height 4 :seed seed :upkeep upkeep
                                  :decoder-mode decoder-mode :editable-ribbons editable-ribbons
                                  :hierarchy hierarchy :interfaces interfaces :interior-contacts interior-contacts
+                                 :calls calls :cache cache
                                  :reserves (loop for m in matter for patch from 0
                                                  collect (list patch m 185 327)))))
     (populate-ordinary-patches world seed 8)
@@ -219,16 +213,43 @@
     (validate-world world)
     world))
 
+(defun install-composition-witness (world patch composition)
+  (let ((caller (install-ribbon world patch (ecase composition
+                                              (:calls *composition-caller*)
+                                              (:expanded *composition-expanded*))))
+        (first (install-ribbon world patch *composition-set*))
+        (second (install-ribbon world patch *composition-flip-retag*)))
+    (assert (eq :commit-ok
+                (transact world patch
+                  (lambda (tx)
+                    (assert (eq :staged (tx-add-edge tx (list caller 0) (list first 0))))
+                    (tx-add-edge tx (list caller 1) (list second 0))))))
+    (values caller first second)))
+
+(defun make-e03-smoke-world (seed &key (composition :calls) (upkeep t) (sources :heterogeneous)
+                                       (decoder-mode :strict) (editable-ribbons nil) (cache t))
+  (let ((world (make-e02-smoke-world seed :b1 nil :upkeep upkeep :sources sources
+                                     :decoder-mode decoder-mode :editable-ribbons editable-ribbons
+                                     :calls (eq composition :calls) :cache cache)))
+    (dolist (patch *smoke-seed-patches*)
+      (install-composition-witness world patch composition))
+    (validate-world world)
+    world))
+
 (defun make-world (config)
   (let ((seed (rhg.config:config-seed config))
         (experiment (rhg.config:config-experiment config))
         (initialization (rhg.config:config-initialization config))
         (options (list :upkeep (rhg.config:config-upkeep-p config)
                        :decoder-mode (rhg.config:config-decoder-mode config)
-                       :editable-ribbons (rhg.config:config-editable-ribbons-p config))))
+                       :editable-ribbons (rhg.config:config-editable-ribbons-p config)
+                       :cache (rhg.config:config-cache-p config))))
     (cond ((string= "E00" experiment) (apply #'make-flat-world :seed seed options))
           ((string= "E01" experiment)
            (apply #'make-e01-smoke-world seed :fixed-ribbons (eq :fixed-ribbons initialization)
+                  :sources (rhg.config:config-sources config) options))
+          ((string= "E03" experiment)
+           (apply #'make-e03-smoke-world seed :composition (rhg.config:config-composition config)
                   :sources (rhg.config:config-sources config) options))
           (t (apply #'make-e02-smoke-world seed :b1 (eq :b1 initialization)
                     :hierarchy (not (null (member experiment '("E04" "E05") :test #'string=)))

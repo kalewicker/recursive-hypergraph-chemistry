@@ -17,3 +17,16 @@
         (cons :s7-mutate (token-vector #x01 #x45 #x03 #x1F #x26 #x25 #x27))
         (cons :s8-splice (token-vector #x01 #x05 #x45 #x20 #x26 #x27 #x25))
         (cons :s9-retag (token-vector #x01 #x42 #x06 #x25 #x2C #x26 #x2C #x12 #x25))))
+
+(defparameter *composition-set* (token-vector #x41 #x51 #x25))
+(defparameter *composition-flip-retag* (token-vector #x41 #x4B #x25 #x10 #x25 #x12 #x25))
+
+(defparameter *composition-pattern*
+  (token-vector #x01 #x05 #x05 #x06 #x24 #x2C #x26 #x2C
+                #x06 #x24 #x2D #x27 #x2C #x4C #x25))
+(defparameter *composition-caller*
+  (concatenate '(vector rhg.util:u8) *composition-pattern*
+               (token-vector #x21 #x26 #x25 #x21 #x27 #x25)))
+(defparameter *composition-expanded*
+  (concatenate '(vector rhg.util:u8) *composition-pattern*
+               (token-vector #x51 #x25 #x10 #x25 #x12 #x25)))

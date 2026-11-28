@@ -15,7 +15,7 @@
     (assert (equalp (strict #x41 #x13 #x11 #x26 #x10 #x25)
                     (forgiving #x41 #x00 #x13 #x11 #x02 #x10 #x01)))
     (let ((program (apply #'forgiving #x41 (make-list 20 :initial-element #x13))))
-      (assert (= 6 (length (rhg.engine::ribbon-program-actions program)))))))
+      (assert (= 6 (rhg.engine::ribbon-program-action-count program))))))
 
 (defun test-forgiving-fragment ()
   (let* ((world (rhg.engine:make-flat-world :width 1 :height 1 :decoder-mode :forgiving

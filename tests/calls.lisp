@@ -1,0 +1,180 @@
+(in-package #:rhg.tests)
+
+(defun atom-image (world atom)
+  (let ((row (rhg.engine::vertex-at world atom)))
+    (list (rhg.engine::vertex-state row) (rhg.engine::vertex-role row))))
+
+(defun call-metric (world key)
+  (getf (rhg.engine:world-call-metrics world) key))
+
+(defun test-f12-explicit-expansion ()
+  (let ((results
+          (loop for composition in '(:calls :expanded)
+                collect
+                (let* ((world (rhg.engine:make-flat-world :width 1 :height 1
+                                    :calls (eq composition :calls) :reserves '((0 120 80 0))))
+                       (atom (fixture-atom world 0 0)))
+                  (multiple-value-bind (caller first second)
+                      (rhg.engine::install-composition-witness world 0 composition)
+                    (let ((before (multiple-value-list (rhg.engine:patch-balances world 0))))
+                      (assert (eq :commit-ok
+                                  (rhg.engine::ribbon-attempt world 0 caller atom (list atom caller first second))))
+                      (let ((after (multiple-value-list (rhg.engine:patch-balances world 0))))
+                        (assert (rhg.engine:validate-world world))
+                        (assert (= (first before) (first after)))
+                        (assert (= (- (second before) (second after)) (- (third after) (third before))))
+                        (list (atom-image world atom) (- (second before) (second after))
+                              (call-metric world :committed-calls) (call-metric world :peak-frames)
+                              (call-metric world :vm-instructions)))))))))
+    ;; Both executions retag the original atom and leave its bit at zero.
+    ;; The call costs 1 U/edit per wrapper, with one base fee for the event.
+    (assert (equal '(((0 1) 6 2 2 5) ((0 1) 4 0 1 3)) results))))
+
+(defun test-call-return-and-stale-target ()
+  (dolist (flag '(0 1))
+    (let* ((world (rhg.engine:make-flat-world :width 1 :height 1 :calls t :reserves '((0 60 40 0))))
+           (a (fixture-atom world 0 0))
+           (callee (rhg.engine:install-ribbon world 0 (rhg.engine::token-vector #x41 #x10 #x25 #x22 #x10 #x25)))
+           (caller (rhg.engine:install-ribbon
+                    world 0 (rhg.engine::token-vector #x01 #x05 (logior #x21 (ash flag 6)) #x26 #x25)))
+           (result (rhg.engine::ribbon-attempt world 0 caller a (list caller callee a))))
+      ;; RET terminates the frame before the second flip in both cases.
+      (assert (eq result (if (zerop flag) :commit-ok :no-match)))
+      (assert (= (- 1 flag) (rhg.engine:atom-state world a)))
+      (expect-balances world 0 33 (if (zerop flag) 34 36) (if (zerop flag) 6 4))
+      (assert (= (- 1 flag) (call-metric world :committed-calls)))
+      (assert (rhg.engine:validate-world world))))
+  (let* ((world (rhg.engine:make-flat-world :width 1 :height 1 :calls t :hierarchy t
+                                           :reserves '((0 60 50 0))))
+         (a (fixture-atom world 0 0))
+         (callee (rhg.engine:install-ribbon world 0 (rhg.engine::token-vector #x41 #x62)))
+         (caller (rhg.engine:install-ribbon world 0 (rhg.engine::token-vector #x01 #x05 #x1C #x26 #x21 #x26 #x25)))
+         (before (graph-image world)))
+    (assert (eq :stale-handle (rhg.engine::ribbon-attempt world 0 caller a (list caller callee a))))
+    (assert (equal before (graph-image world)))
+    (expect-balances world 0 37 46 4)
+    (assert (rhg.engine:validate-world world))))
+
+(defun test-call-reads-projected-code ()
+  (let* ((world (rhg.engine:make-flat-world :width 1 :height 1 :calls t :reserves '((0 90 100 0))))
+         (selector (fixture-atom world 0 1))
+         (neighbor (fixture-atom world 0 0))
+         (cal (rhg.engine:install-ribbon world 0 (rhg.engine::token-vector #x41 #x11 #x25 #x62)))
+         (actor (rhg.engine:install-ribbon
+                 world 0 (rhg.engine::token-vector #x01 #x05 #x61 #x26 #x25
+                                                   #x1F #x26 #x25 #x25
+                                                   #x61 #x26 #x25))))
+    (fixture-bond world 0 (list selector 0) (list neighbor 0))
+    (retag world selector 1)
+    (let ((before (nth-value 1 (rhg.engine:patch-balances world 0))))
+      (assert (eq :commit-ok (rhg.engine::ribbon-attempt world 0 actor selector (list selector actor cal))))
+      (assert (= 7 (- before (nth-value 1 (rhg.engine:patch-balances world 0))))))
+    (assert (= 1 (rhg.engine:atom-state world selector)))
+    (assert (equal '(#x41 #x51 #x25 #x62) (token-list world cal)))
+    (assert (= 2 (call-metric world :committed-calls)))
+    (assert (= 1 (rhg.engine:ribbon-version world cal)))
+    (assert (rhg.engine:validate-world world))))
+
+(defun test-callee-reflection-and-provenance ()
+  (let* ((world (rhg.engine:make-flat-world :width 1 :height 1 :calls t :reserves '((0 100 170 0))))
+         (selector (fixture-atom world 0 0))
+         (payload (fixture-atom world 0 0))
+         (target (rhg.engine:install-ribbon world 0 (rhg.engine::token-vector #x41 #x10 #x25)))
+         (writer (rhg.engine:install-ribbon world 0 (cdr (assoc :s7-mutate rhg.engine::*b1-catalog*))))
+         (actor (rhg.engine:install-ribbon
+                 world 0 (rhg.engine::token-vector #x01 #x05 #x06 #x24 #x2C #x26 #x2C #x21 #x26 #x25)
+                 :code-port nil)))
+    (setf (rhg.engine::binding-direction
+           (aref (rhg.engine::carrier-bindings (ribbon-exterior world target)) 1)) :in)
+    (fixture-bond world 0 (list actor 0) (list writer 0))
+    (retag world selector 1)
+    (retag world payload #x11)
+    (assert (eq :commit-ok (rhg.engine::ribbon-attempt world 0 actor selector
+                                                     (list selector payload target writer actor))))
+    (assert (equal '(#x41 #x11 #x25) (token-list world target)))
+    (let ((event (first (rhg.engine:world-ribbon-events world))))
+      (assert (equal (append (rhg.engine::ref-identity writer) '(0)) (getf event :actor)))
+      (assert (equal (rhg.engine::ref-identity selector) (getf event :anchor))))
+    (assert (rhg.engine:validate-world world))))
+
+(defun run-call-chain (size)
+  (let* ((world (rhg.engine:make-flat-world :width 1 :height 1 :calls t :reserves '((0 330 200 0))))
+         (a (fixture-atom world 0 0))
+         (chain (loop for index below size
+                      collect (rhg.engine:install-ribbon
+                               world 0 (if (= index (1- size))
+                                           (rhg.engine::token-vector #x41 #x10 #x25 #x62)
+                                           (rhg.engine::token-vector #x01 #x05 #x06 #x24 #x2D #x26 #x2C
+                                                                     #x61 #x26 #x25 #x62))))))
+    (loop for (left right) on chain while right
+          do (fixture-bond world 0 (list left 1) (list right 0)))
+    (let ((before (nth-value 1 (rhg.engine:patch-balances world 0)))
+          (status (rhg.engine::ribbon-attempt world 0 (first chain) a (cons a chain))))
+      (assert (rhg.engine:validate-world world))
+      (list status (rhg.engine:atom-state world a) (call-metric world :peak-frames)
+            (call-metric world :committed-calls) (- before (nth-value 1 (rhg.engine:patch-balances world 0)))))))
+
+(defun test-f13-cycles-and-depth ()
+  (let* ((world (rhg.engine:make-flat-world :width 1 :height 1 :calls t :reserves '((0 70 55 0))))
+         (a (fixture-atom world 0 0))
+         (self (rhg.engine:install-ribbon world 0 (rhg.engine::token-vector #x41 #x10 #x25 #x21 #x24 #x25)))
+         (left (rhg.engine:install-ribbon world 0 (rhg.engine::token-vector #x01 #x05 #x21 #x26 #x25)))
+         (right (rhg.engine:install-ribbon world 0 (rhg.engine::token-vector #x01 #x05 #x21 #x26 #x25))))
+    (assert (eq :vm-budget (rhg.engine::ribbon-attempt world 0 self a (list self a))))
+    (assert (eq :vm-budget (rhg.engine::ribbon-attempt world 0 left a (list left right a))))
+    (assert (zerop (rhg.engine:atom-state world a)))
+    (assert (zerop (call-metric world :committed-calls)))
+    (expect-balances world 0 31 50 5)
+    (assert (rhg.engine:validate-world world)))
+  (assert (equal '(:commit-ok 1 8 7 9) (run-call-chain 8)))
+  (assert (equal '(:vm-budget 0 8 0 1) (run-call-chain 9))))
+
+(defun test-f13-shared-fuel ()
+  (dolist (budget '(:match :vm :edits))
+    (let* ((world (rhg.engine:make-flat-world :width 1 :height 1 :calls t :reserves '((0 70 70 0))))
+           (a (fixture-atom world 0 0))
+           (cal (rhg.engine:install-ribbon
+                 world 0 (if (eq :match budget)
+                             (rhg.engine::token-vector #x01 #x42 #x10 #x25)
+                             (rhg.engine::token-vector #x41 #x10 #x25))))
+           (actor (rhg.engine:install-ribbon world 0 (rhg.engine::token-vector #x01 #x05 #x21 #x26 #x25)))
+           (tx (rhg.engine:begin-tx world 0 :actor actor :anchor a))
+           (overlay (rhg.engine::active-overlay tx))
+           (program (rhg.engine::executable-program world (rhg.engine::vertex-at world actor))))
+      (ecase budget
+        (:match (setf (rhg.engine::tx-overlay-match-left overlay) 5))
+        (:vm (setf (rhg.engine::tx-overlay-vm-left overlay) 1))
+        (:edits (dotimes (i 31) (assert (eq :staged (rhg.engine:tx-flip tx a))))))
+      (let ((expected (if (eq :match budget) :match-budget :vm-budget)))
+        (assert (eq expected (rhg.engine::run-ribbon-frame tx program actor a (list a actor cal))))
+        (assert (eq expected (rhg.engine:commit-tx tx))))
+      (assert (zerop (rhg.engine:atom-state world a)))
+      (assert (= 66 (nth-value 1 (rhg.engine:patch-balances world 0))))
+      (assert (rhg.engine:validate-world world)))))
+
+(defun test-call-cache-independent-replay ()
+  (let ((cached (rhg.engine::make-e03-smoke-world 101 :cache t))
+        (uncached (rhg.engine::make-e03-smoke-world 101 :cache nil)))
+    (rhg.engine:run-world cached 8096)
+    (rhg.engine:run-world uncached 8096)
+    (uiop:with-temporary-file (:pathname checkpoint)
+      (rhg.engine:checkpoint-world uncached checkpoint)
+      (setf uncached (rhg.engine:restore-world checkpoint))
+      (assert (rhg.engine:world-calls-p uncached))
+      (assert (not (rhg.engine:world-cache-p uncached)))
+      (loop repeat 360 do (assert (equal (scoped-event-identity cached) (scoped-event-identity uncached)))))
+    (let ((on (rhg.engine::snapshot-world cached)) (off (rhg.engine::snapshot-world uncached)))
+      ;; The stored cache policy is the only difference in logical checkpoints.
+      (setf (nth 11 (car (last on))) nil)
+      (assert (equal on off)))
+    (assert (plusp (call-metric cached :committed-calls)))
+    (assert (rhg.engine:validate-world cached))
+    (assert (rhg.engine:validate-world uncached))))
+
+(defun run-call-tests ()
+  (dolist (test '(test-f12-explicit-expansion test-call-return-and-stale-target
+                 test-call-reads-projected-code test-callee-reflection-and-provenance
+                 test-f13-cycles-and-depth test-f13-shared-fuel test-call-cache-independent-replay))
+    (funcall test)
+    (format t "~A passed.~%" test))
+  (format t "M5 calls: 7 checks passed.~%"))
