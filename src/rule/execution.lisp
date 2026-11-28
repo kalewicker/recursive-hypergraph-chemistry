@@ -5,21 +5,23 @@
 (defstruct (ribbon-program (:constructor make-program (binders tests actions)))
   binders tests actions)
 
-(defun ribbon-section (opcode)
+(defun ribbon-section (opcode &optional hierarchy)
   (cond ((<= 2 opcode 5) :binder)
         ((= opcode 6) :edge)
         ((<= 8 opcode #x0F) :guard)
-        ((member opcode '(#x10 #x11 #x12 #x13 #x14 #x15 #x16 #x1F #x20 #x23)) :action)))
+        ((or (member opcode '(#x10 #x11 #x12 #x13 #x14 #x15 #x16 #x1F #x20 #x23))
+             (and hierarchy (member opcode '(#x1B #x1C)))) :action)))
 
 (defun ribbon-operand-kinds (opcode flag)
   (case opcode
     ((6 #x15) (if (zerop flag) '(v p v p) '(v p v p v p)))
     ((8 9 #x0F) '(v v))
     ((#x0A #x16) '(v p))
-    ((#x0B #x0C #x10 #x11 #x12 #x14 #x23) '(v))
-    ((#x1F #x20) '(v v v))))
+    ((#x0B #x0C #x10 #x11 #x12 #x14 #x1C #x23) '(v))
+    ((#x1F #x20) '(v v v))
+    (#x1B '(v v p))))
 
-(defun decode-strict-ribbon (bytes)
+(defun decode-strict-ribbon (bytes &optional hierarchy)
   "Decode the implemented subset of the strict v0.2 ISA. Invalid programs are inert."
   (unless (and bytes (plusp (length bytes)) (member (aref bytes 0) '(#x01 #x41)))
     (return-from decode-strict-ribbon nil))
@@ -40,7 +42,7 @@
             for opcode = (logand byte #x3F)
             for flag = (ldb (byte 1 6) byte)
             do (incf cursor)
-               (case (ribbon-section opcode)
+               (case (ribbon-section opcode hierarchy)
                  (:binder
                   (when (or (> section 0) (= bound 8)) (invalid))
                   (push (instruction opcode flag (list bound)) binders)
@@ -58,9 +60,9 @@
                   (when (>= (length actions) 16) (invalid))
                   (setf section 2)
                   (let ((args (mapcar #'operand (ribbon-operand-kinds opcode flag))))
-                    (when (= opcode #x13)
+                    (when (member opcode '(#x13 #x1B))
                       (when (= bound 8) (invalid))
-                      (setf args (list bound))
+                      (setf args (cons bound args))
                       (incf bound))
                     (push (instruction opcode flag args) actions)))
                  (otherwise (invalid))))
@@ -71,17 +73,17 @@
                            (position (rule-instruction-opcode item) '(5 4 2 3))))
        (nreverse tests) (nreverse actions)))))
 
-(defun decode-forgiving-ribbon (bytes)
+(defun decode-forgiving-ribbon (bytes &optional hierarchy)
   "Compile an executable prefix without changing or repairing its physical graph."
   (unless (and bytes (plusp (length bytes)) (member (aref bytes 0) '(#x01 #x41)))
     (return-from decode-forgiving-ribbon nil))
   ;; Strict-valid encodings have the same behavior and search order in both modes.
-  (or (decode-strict-ribbon bytes)
+  (or (decode-strict-ribbon bytes hierarchy)
       (let ((cursor 1) (binders nil) (edges nil) (guards nil) (actions nil))
         (loop while (< cursor (length bytes))
               for byte = (aref bytes cursor)
               for opcode = (logand byte #x3F)
-              for section = (ribbon-section opcode)
+              for section = (ribbon-section opcode hierarchy)
               do (incf cursor)
                  (cond
                    (section
@@ -116,21 +118,23 @@
               (emit entry))
             (dolist (entry (nreverse actions))
               (when (= action-count 16) (return))
-              (let ((allocates (= #x13 (logand #x3F (car entry)))))
+              (let ((allocates (member (logand #x3F (car entry)) '(#x13 #x1B))))
                 (when (or (not allocates) (< bound 8))
                   (emit entry)
                   (incf action-count)
                   (when allocates (incf bound))))))
-          (decode-strict-ribbon (coerce (nreverse normalized) 'vector))))))
+          (decode-strict-ribbon (coerce (nreverse normalized) 'vector) hierarchy)))))
 
-(defun cached-ribbon-program (carrier &optional (mode :strict))
+(defun cached-ribbon-program (carrier &optional (mode :strict) hierarchy)
   (unless (and (eq mode (carrier-program-mode carrier))
+               (eq hierarchy (carrier-program-hierarchy-p carrier))
                (not (eq (carrier-program carrier) :unread)))
     (setf (carrier-program carrier)
           (ecase mode
-            (:strict (decode-strict-ribbon (walk-ribbon carrier)))
-            (:forgiving (decode-forgiving-ribbon (walk-ribbon-prefix carrier))))
-          (carrier-program-mode carrier) mode))
+            (:strict (decode-strict-ribbon (walk-ribbon carrier) hierarchy))
+            (:forgiving (decode-forgiving-ribbon (walk-ribbon-prefix carrier) hierarchy)))
+          (carrier-program-mode carrier) mode
+          (carrier-program-hierarchy-p carrier) hierarchy))
   (carrier-program carrier))
 
 (defun binder-matches-p (item row)
@@ -247,6 +251,12 @@
                             (loop for (r p) on args by #'cddr
                                   collect (list (aref regs r) p))))
                (#x16 (tx-delete-edge tx a (second args)))
+               (#x1B (destructuring-bind (slot v1 v2 port) args
+                       (multiple-value-bind (status ref)
+                           (tx-encap2 tx (aref regs v1) (aref regs v2) port bit (aref regs 0))
+                         (when (eq status :staged) (setf (aref regs slot) ref))
+                         status)))
+               (#x1C (tx-release tx a bit (aref regs 0)))
                (#x1F (tx-edit-data tx a (aref regs (second args)) (aref regs (third args)) bit))
                (#x20 (tx-copy-slice tx a (aref regs (second args)) (aref regs (third args)) bit))
                (#x23 (tx-move tx a bit (aref regs 0))))))

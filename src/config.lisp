@@ -35,7 +35,7 @@
     (:editable-ribbons boolean)))
 
 (defun experiment-p (value)
-  (member value '("E00" "E01" "E02") :test #'equal))
+  (member value '("E00" "E01" "E02" "E04") :test #'equal))
 
 (defun invalid-config (format-string &rest arguments)
   (error 'config-error :reason (apply #'format nil format-string arguments)))

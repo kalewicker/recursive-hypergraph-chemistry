@@ -27,6 +27,8 @@
                                :ribbon-events (rhg.engine:world-ribbon-event-count world)
                                :maintenance (rhg.engine:world-maintenance world)
                                :active-anchors (rhg.engine:active-anchor-count world)
+                               :hierarchy (rhg.engine:world-hierarchy-p world)
+                               :containment-depth (rhg.engine:world-containment-depth world)
                                :inventory (multiple-value-list (rhg.engine:physical-inventory world))
                                :outcomes (rhg.engine:world-outcomes world))))))
 

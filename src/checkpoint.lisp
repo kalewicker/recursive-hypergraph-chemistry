@@ -15,9 +15,14 @@
               collect (list (handle-id (endpoint-vertex end)) (endpoint-port end)))
         (upkeep-record-misses row)))
 
+(defun snapshot-vertex (row)
+  (let ((carrier (vertex-carrier row)))
+    (list (vertex-patch row) (vertex-state row) (vertex-role row)
+          (when carrier (snapshot-carrier carrier)))))
+
 (defun snapshot-carrier (carrier)
   (let ((scope (carrier-scope carrier)))
-    (list (snapshot-table (scope-vertices scope) #'token-byte)
+    (list (snapshot-table (scope-vertices scope) #'snapshot-vertex)
           (snapshot-table (scope-edges scope) #'snapshot-edge)
           (map 'list (lambda (binding)
                        (when binding
@@ -30,22 +35,17 @@
           (snapshot-patch (carrier-pool carrier)))))
 
 (defun snapshot-world (world)
-  (list :rhg-ribbon-4 (world-width world) (world-height world)
+  (list :rhg-ribbon-5 (world-width world) (world-height world)
         (ledger-matter (world-ledger world)) (ledger-tokens (world-ledger world))
         (world-prng-state world) (world-attempt-clock world) (world-fast-epoch world)
         (world-outcomes world) (map 'list #'snapshot-patch (world-patches world))
-        (snapshot-table
-         (world-vertices world)
-         (lambda (row)
-           (let ((carrier (vertex-carrier row)))
-             (list (vertex-patch row) (vertex-state row) (vertex-role row)
-                   (when carrier (snapshot-carrier carrier))))))
+        (snapshot-table (world-vertices world) #'snapshot-vertex)
         (snapshot-table (world-edges world) #'snapshot-edge)
         (world-upkeep-enabled-p world)
         (coerce (world-maintenance-counts world) 'list)
         (list (world-decoder-mode world) (world-editable-ribbons-p world)
               (world-ribbon-event-count world) (world-ribbon-events world)
-              (coerce (world-ribbon-origin-counts world) 'list))))
+              (coerce (world-ribbon-origin-counts world) 'list) (world-hierarchy-p world))))
 
 (defun snapshot-checksum (form)
   (let* ((text (with-standard-io-syntax (write-to-string form :pretty nil :circle t)))
@@ -149,26 +149,38 @@
          (setf (upkeep-record-misses edge) misses)
          edge)))))
 
+(defun restore-scoped-vertex (ref row version patch-valid-p)
+  (destructuring-bind (patch state role carrier) row
+    (assert (funcall patch-valid-p patch))
+    (check-type state bit)
+    (check-type role rhg.util:role-code)
+    (make-vertex ref patch state role (when carrier (restore-ribbon-carrier carrier version)))))
+
 (defun restore-ribbon-carrier (form version)
-  (unless (member version '(:rhg-ribbon-3 :rhg-ribbon-4))
+  (unless (member version '(:rhg-ribbon-3 :rhg-ribbon-4 :rhg-ribbon-5))
     (return-from restore-ribbon-carrier (restore-legacy-carrier form version)))
   (destructuring-bind (tokens links bindings misses revision pool) form
     (assert (= (length bindings) 2))
     (check-type misses (integer 0 3))
     (check-type revision (integer 0))
-    (let* ((scope (make-empty-ribbon-scope))
+    (let* ((vertex-capacity (length (third tokens)))
+           (edge-capacity (length (third links)))
+           (scope (make-root-scope (make-entity-table vertex-capacity)
+                                   (make-entity-table edge-capacity)
+                                   (make-array (* +primitive-ports+ vertex-capacity) :initial-element nil)))
            (vertices (scope-vertices scope))
            (carrier (make-carrier scope (make-array 2 :initial-element nil) (restore-patch pool))))
       (restore-table vertices tokens :vertex
                      (lambda (ref token)
-                       (check-type token (unsigned-byte 7))
-                       (token-vertex ref token)))
+                       (if (eq version :rhg-ribbon-5)
+                           (restore-scoped-vertex ref token version (lambda (patch) (eql patch 0)))
+                           (progn (check-type token (unsigned-byte 7)) (token-vertex ref token)))))
       (restore-edge-table scope links (lambda (payer) (eql payer 0)))
       (loop for description in bindings for slot from 0
             when description
               do (destructuring-bind (target port direction streak) description
-                   (assert (= port (* 2 slot)))
-                   (assert (member direction (if (zerop slot) '(:in :both) '(:in :out :both))))
+                   (check-type port (integer 0 3))
+                   (assert (member direction '(:in :out :both)))
                    (check-type streak (integer 0 3))
                    (let* ((row (row-at vertices target))
                           (binding (make-binding (make-endpoint (vertex-handle row) port) direction)))
@@ -184,16 +196,16 @@
                           (ribbon-state nil ribbon-state-supplied-p))
       form
     (let ((legacy (eq version :rhg-fixed-1))
-          (has-ribbon-state (eq version :rhg-ribbon-4)))
+          (has-ribbon-state (not (null (member version '(:rhg-ribbon-4 :rhg-ribbon-5))))))
       (unless (and (eq has-ribbon-state ribbon-state-supplied-p)
                    (or (and legacy (not upkeep-supplied-p))
-                       (and (member version '(:rhg-fixed-2 :rhg-ribbon-3 :rhg-ribbon-4))
+                       (and (member version '(:rhg-fixed-2 :rhg-ribbon-3 :rhg-ribbon-4 :rhg-ribbon-5))
                             upkeep-supplied-p counts-supplied-p)))
         (error "Unsupported checkpoint version or shape."))
       (check-type attempt rhg.util:u64)
       (check-type epoch rhg.util:u64)
       (assert (= epoch (floor attempt +fast-epoch-attempts+)))
-      (destructuring-bind (mode editable event-count events origin-counts)
+      (destructuring-bind (mode editable event-count events origin-counts &optional (hierarchy nil))
           (if has-ribbon-state ribbon-state '(:strict t 0 nil (0 0 0)))
         (check-type event-count (integer 0))
         (assert (= (length events) (min event-count +ribbon-event-window+)))
@@ -201,7 +213,7 @@
         (assert (every (lambda (count) (typep count '(integer 0))) origin-counts))
         (assert (= event-count (reduce #'+ origin-counts)))
         (let ((world (make-flat-world :width width :height height :seed seed :upkeep upkeep
-                                      :decoder-mode mode :editable-ribbons editable
+                                      :decoder-mode mode :editable-ribbons editable :hierarchy hierarchy
                                       :reserves (list (list 0 matter tokens 0)))))
           (setf (world-ribbon-event-count world) (- event-count (length events)))
           (dolist (event events)
@@ -226,12 +238,7 @@
           (restore-table
            (world-vertices world) vertices :vertex
            (lambda (ref row)
-             (destructuring-bind (patch state role carrier) row
-               (assert (patch-valid-p world patch))
-               (check-type state bit)
-               (check-type role rhg.util:role-code)
-               (make-vertex ref patch state role
-                            (when carrier (restore-ribbon-carrier carrier version))))))
+             (restore-scoped-vertex ref row version (lambda (patch) (patch-valid-p world patch)))))
           (restore-edge-table (world-root world) edges (lambda (payer) (patch-valid-p world payer)) legacy)
           (validate-world world)
           world)))))

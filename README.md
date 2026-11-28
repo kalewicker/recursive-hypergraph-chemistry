@@ -36,3 +36,9 @@ sbcl --noinform --script scripts/rhg.lisp run --config configs/E02.sexp
 sbcl --noinform --script scripts/ribbon-viability.lisp f23
 sbcl --noinform --script scripts/ribbon-viability.lisp t1
 ```
+
+The M4 containment slice adds paid wrapping and release, including redirection of nested parent bindings. The E04 engineering smoke enables the hierarchy instructions and validates the resulting graph and resources.
+
+```sh
+sbcl --noinform --script scripts/rhg.lisp run --config configs/E04.sexp
+```

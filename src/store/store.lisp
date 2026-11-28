@@ -7,10 +7,12 @@
            #:world-outcomes #:active-anchor-count #:physical-inventory
            #:world-fast-epoch #:world-upkeep-epoch #:world-maintenance
            #:world-upkeep-enabled-p #:checkpoint-world #:restore-world
-           #:world-decoder-mode #:world-editable-ribbons-p #:world-ribbon-events #:world-ribbon-event-count
+           #:world-decoder-mode #:world-editable-ribbons-p #:world-hierarchy-p #:world-containment-depth #:world-ribbon-events #:world-ribbon-event-count
            #:world-ribbon-origin-count
            #:begin-tx #:commit-tx #:abort-tx #:transact
            #:tx-flip #:tx-set-bit #:tx-new-atom #:tx-delete-atom
+           #:scope-children #:scope-port-edge #:scope-balances #:scope-binding
+           #:tx-encap2 #:tx-release
            #:tx-add-edge #:tx-delete-edge #:tx-edit-data #:tx-copy-slice #:tx-set-role #:tx-move))
 
 (in-package #:rhg.engine)
@@ -72,7 +74,7 @@
   (version 0 :type (integer 0))
   ;; Cached strict decode. Maintenance invalidates it when incidence changes.
   (program :unread)
-  program-mode)
+  program-mode program-hierarchy-p)
 
 (defstruct (ledger (:constructor make-ledger (matter tokens)))
   (matter 0 :type (integer 0) :read-only t)
@@ -84,7 +86,7 @@
 (defconstant +ribbon-event-window+ 256)
 (defparameter *ribbon-event-origins* #(:endogenous :fixture :maintenance))
 
-(defstruct (world (:constructor %make-world (prng width height patches root ledger upkeep-enabled-p decoder-mode editable-ribbons-p)))
+(defstruct (world (:constructor %make-world (prng width height patches root ledger upkeep-enabled-p decoder-mode editable-ribbons-p hierarchy-p)))
   (prng (rhg.util:make-prng 0) :type rhg.util:prng :read-only t)
   (attempt-clock 0 :type rhg.util:u64)
   (fast-epoch 0 :type rhg.util:u64)
@@ -92,6 +94,7 @@
   (upkeep-enabled-p t :type boolean :read-only t)
   (decoder-mode :strict :type (member :strict :forgiving) :read-only t)
   (editable-ribbons-p t :type boolean :read-only t)
+  (hierarchy-p nil :type boolean :read-only t)
   (ribbon-event-count 0 :type (integer 0))
   (ribbon-origin-counts (make-array (length *ribbon-event-origins*) :initial-element 0))
   (ribbon-event-window (make-array +ribbon-event-window+ :initial-element nil))
@@ -99,7 +102,7 @@
   scratch schedule
   (outcome-counts (make-hash-table :test #'eq)))
 
-(defun make-flat-world (&key (width 16) (height 16) (seed 0) reserves (upkeep t) (decoder-mode :strict) (editable-ribbons t))
+(defun make-flat-world (&key (width 16) (height 16) (seed 0) reserves (upkeep t) (decoder-mode :strict) (editable-ribbons t) hierarchy)
   "Create a root grid. Each reserve is (row-major patch-id matter active spent)."
   (check-type width (integer 1 256))
   (check-type height (integer 1 256))
@@ -107,6 +110,7 @@
   (check-type upkeep boolean)
   (check-type decoder-mode (member :strict :forgiving))
   (check-type editable-ribbons boolean)
+  (check-type hierarchy boolean)
   (let ((patches (make-array (* width height)))
         (configured (make-hash-table))
         (matter 0)
@@ -132,7 +136,7 @@
                   (make-entity-table capacity) (make-entity-table capacity)
                   (make-array (* +primitive-ports+ capacity) :initial-element nil))))
       (%make-world (rhg.util:make-prng seed) width height patches root
-                   (make-ledger matter tokens) upkeep decoder-mode editable-ribbons))))
+                   (make-ledger matter tokens) upkeep decoder-mode editable-ribbons hierarchy))))
 
 (defun world-vertices (world)
   (scope-vertices (world-root world)))
@@ -167,12 +171,59 @@
 (defun row-at (table id)
   (aref (entity-table-rows table) id))
 
+(defun scope-vertex (scope ref)
+  (let ((table (scope-vertices scope)))
+    (when (and (handle-p ref) (eq (handle-kind ref) :vertex)
+               (< (handle-id ref) (length (entity-table-rows table))))
+      (let ((row (row-at table (handle-id ref))))
+        (when (and row (eq (vertex-handle row) ref))
+          row)))))
+
 (defun vertex-at (world ref)
-  (when (and (handle-p ref) (eq (handle-kind ref) :vertex)
-             (< (handle-id ref) (length (entity-table-rows (world-vertices world)))))
-    (let ((row (row-at (world-vertices world) (handle-id ref))))
-      (when (and row (eq (vertex-handle row) ref))
-        row))))
+  (scope-vertex (world-root world) ref))
+
+(defun owner-at-path (world path)
+  (let ((scope (world-root world)) (row nil))
+    (dolist (ref path row)
+      (setf row (scope-vertex scope ref))
+      (unless (and row (vertex-carrier row)) (return nil))
+      (setf scope (carrier-scope (vertex-carrier row))))))
+
+(defun scope-at-path (world path)
+  (if path
+      (let ((owner (owner-at-path world path)))
+        (unless owner (error "Stale or invalid scope path."))
+        (carrier-scope (vertex-carrier owner)))
+      (world-root world)))
+
+(defun scope-children (world path)
+  (loop for row across (entity-table-rows (scope-vertices (scope-at-path world path)))
+        when row collect (vertex-handle row)))
+
+(defun scope-balances (world path)
+  (let ((owner (owner-at-path world path)))
+    (unless owner (error "Scope balances require a live shell path."))
+    (let ((pool (carrier-pool (vertex-carrier owner))))
+      (values (patch-matter pool) (patch-active pool) (patch-spent pool)))))
+
+(defun scope-binding (world path port)
+  (check-type port (integer 0 1))
+  (let ((owner (owner-at-path world path)))
+    (unless owner (error "Bindings require a live shell path."))
+    (let ((binding (aref (carrier-bindings (vertex-carrier owner)) port)))
+      (when binding
+        (let ((endpoint (binding-target binding)))
+          (values (endpoint-vertex endpoint) (endpoint-port endpoint) (binding-direction binding)))))))
+
+(defun scope-incidence (scope ref port)
+  (aref (scope-ports scope) (port-index ref port)))
+
+(defun scope-port-edge (world path ref port)
+  (check-type port (integer 0 3))
+  (let* ((scope (scope-at-path world path))
+         (row (scope-vertex scope ref)))
+    (when (and row (vertex-port-p row port))
+      (scope-incidence scope ref port))))
 
 (defun port-index (vertex port)
   (+ (* +primitive-ports+ (handle-id vertex)) port))
@@ -188,29 +239,50 @@
            (and (< port 2) (aref (carrier-bindings (vertex-carrier row)) port)))))
 
 (defun port-edge (world ref port)
-  (check-type port (integer 0 3))
-  (let ((row (vertex-at world ref)))
-    (when (and row (vertex-port-p row port))
-      (aref (world-ports world) (port-index ref port)))))
+  (scope-port-edge world nil ref port))
 
 (defun patch-balances (world index)
   "Return inactive matter, active energy, and spent energy as three values."
   (let ((patch (aref (world-patches world) index)))
     (values (patch-matter patch) (patch-active patch) (patch-spent patch))))
 
+(defun child-scopes (world)
+  "Return shell locations in stable preorder as (row parent-scope parent-owner depth)."
+  (labels ((direct (scope owner depth)
+             (loop for row across (entity-table-rows (scope-vertices scope))
+                   when (and row (vertex-carrier row))
+                     collect (list row scope owner depth))))
+    (loop with pending = (direct (world-root world) nil 1)
+          with seen = (make-hash-table :test #'eq)
+          while pending
+          for location = (pop pending)
+          collect location
+          do (destructuring-bind (row scope owner depth) location
+               (declare (ignore scope owner))
+               (let ((child (carrier-scope (vertex-carrier row))))
+                 (assert (and (not (eq child (world-root world))) (not (gethash child seen))))
+                 (setf (gethash child seen) t
+                       pending (nconc (direct child row (1+ depth)) pending)))))))
+
+(defun location-parent-pool (world row parent-owner &optional root-payer)
+  (if parent-owner
+      (carrier-pool (vertex-carrier parent-owner))
+      (aref (world-patches world) (or root-payer (vertex-patch row)))))
+
+(defun world-containment-depth (world)
+  (reduce #'max (child-scopes world) :key #'fourth :initial-value 0))
+
 (defun physical-inventory (world)
-  "Return total atoms, edges, shells, and bindings, including fixed ribbons."
-  (let ((atoms 0) (edges (table-live-count (world-edges world))) (shells 0) (bindings 0))
-    (loop for row across (entity-table-rows (world-vertices world))
-          when row
-            do (let ((carrier (vertex-carrier row)))
-                 (if carrier
-                     (let ((scope (carrier-scope carrier)))
-                       (incf shells)
-                       (incf atoms (table-live-count (scope-vertices scope)))
-                       (incf edges (table-live-count (scope-edges scope)))
-                       (incf bindings (count-if #'identity (carrier-bindings carrier))))
-                     (incf atoms))))
+  "Return the total atoms, edges, shells, and bindings across all scopes."
+  (let ((atoms (table-live-count (world-vertices world)))
+        (edges (table-live-count (world-edges world))) (shells 0) (bindings 0))
+    (dolist (location (child-scopes world))
+      (let* ((carrier (vertex-carrier (first location)))
+             (scope (carrier-scope carrier)))
+        (incf shells)
+        (incf atoms (1- (table-live-count (scope-vertices scope))))
+        (incf edges (table-live-count (scope-edges scope)))
+        (incf bindings (count-if #'identity (carrier-bindings carrier)))))
     (values atoms edges shells bindings)))
 
 (defun table-live-count (table)
@@ -250,7 +322,7 @@
     (loop for index from (max 0 (- count +ribbon-event-window+)) below count
           collect (copy-tree (aref (world-ribbon-event-window world) (mod index +ribbon-event-window+))))))
 
-(defun make-ribbon-event (world origin operation target new-version &key actor anchor source details)
+(defun make-ribbon-event (world origin operation target new-version &key actor anchor source details scope-path)
   (list :attempt (world-attempt-clock world) :origin origin :operation operation
         :target (carrier-identity target) :new-version new-version
-        :actor actor :anchor anchor :source source :details details))
+        :actor actor :anchor anchor :source source :details details :scope-path scope-path))

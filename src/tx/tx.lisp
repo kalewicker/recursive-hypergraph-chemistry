@@ -5,11 +5,12 @@
 
 (defstruct tx-layer
   (rows (make-hash-table))
-  (allocations (make-array +edit-limit+ :fill-pointer 0 :initial-element nil)))
+  (allocations (make-array (* 2 +edit-limit+) :fill-pointer 0 :initial-element nil)))
 
 (defstruct tx-overlay
   ticket
   payer actor anchor ribbon-events
+  scope owner bindings path
   failure
   (edits 0)
   (vertices (make-tx-layer))
@@ -28,33 +29,44 @@
   (setf (tx-overlay-ticket overlay) nil
         (tx-overlay-failure overlay) nil
         (tx-overlay-actor overlay) nil
+        (tx-overlay-scope overlay) nil
+        (tx-overlay-path overlay) nil
+        (tx-overlay-owner overlay) nil
+        (tx-overlay-bindings overlay) nil
         (tx-overlay-anchor overlay) nil
         (tx-overlay-ribbon-events overlay) nil
         (tx-overlay-edits overlay) 0))
 
-(defun begin-tx (world payer &key actor anchor)
+(defun begin-tx (world payer &key actor anchor scope-path)
   "Reserve the world's overlay and pay the 1 U attempt fee at PAYER."
-  (unless (patch-valid-p world payer)
-    (return-from begin-tx (values nil :permission-denied)))
-  (let* ((overlay (or (world-scratch world)
-                      (setf (world-scratch world) (make-tx-overlay))))
-         (patch (aref (world-patches world) payer))
-         (actor-row (and actor (vertex-at world actor))))
-    (cond ((tx-overlay-ticket overlay) (values nil :conflict))
-          ((or (and actor (null actor-row)) (and anchor (null (vertex-at world anchor))))
-           (values nil :stale-handle))
-          ((and actor-row (null (vertex-carrier actor-row))) (values nil :permission-denied))
-          ((zerop (patch-active patch)) (values nil :no-energy))
-          (t
-           (let ((ticket (make-transaction world))
-                 (actor-identity (carrier-identity actor-row))
-                 (anchor-identity (ref-identity anchor)))
-             (debit-energy patch 1)
-             (setf (tx-overlay-ticket overlay) ticket
-                   (tx-overlay-payer overlay) payer
-                   (tx-overlay-actor overlay) actor-identity
-                   (tx-overlay-anchor overlay) anchor-identity)
-             (values ticket :ready))))))
+  (let* ((owner-row (and scope-path (owner-at-path world scope-path)))
+         (owner (and owner-row (vertex-carrier owner-row))))
+    (when (and scope-path (null owner)) (return-from begin-tx (values nil :stale-handle)))
+    (unless (if owner (eql payer 0) (patch-valid-p world payer))
+      (return-from begin-tx (values nil :permission-denied)))
+    (let* ((overlay (or (world-scratch world)
+                        (setf (world-scratch world) (make-tx-overlay))))
+           (scope (if owner (carrier-scope owner) (world-root world)))
+           (patch (if owner (carrier-pool owner) (aref (world-patches world) payer)))
+           (actor-row (and actor (scope-vertex scope actor))))
+      (cond ((tx-overlay-ticket overlay) (values nil :conflict))
+            ((or (and actor (null actor-row)) (and anchor (null (scope-vertex scope anchor))))
+             (values nil :stale-handle))
+            ((and actor-row (null (vertex-carrier actor-row))) (values nil :permission-denied))
+            ((zerop (patch-active patch)) (values nil :no-energy))
+            (t
+             (let ((ticket (make-transaction world))
+                   (actor-identity (carrier-identity actor-row))
+                   (anchor-identity (ref-identity anchor)))
+               (debit-energy patch 1)
+               (setf (tx-overlay-ticket overlay) ticket
+                     (tx-overlay-scope overlay) scope
+                   (tx-overlay-path overlay) (mapcar #'ref-identity scope-path)
+                     (tx-overlay-owner overlay) owner
+                     (tx-overlay-payer overlay) payer
+                     (tx-overlay-actor overlay) actor-identity
+                     (tx-overlay-anchor overlay) anchor-identity)
+               (values ticket :ready)))))))
 
 (defun active-overlay (tx)
   (let ((overlay (world-scratch (transaction-world tx))))
@@ -87,18 +99,30 @@
   (multiple-value-bind (row written-p) (gethash id (tx-layer-rows layer))
     (if written-p row (row-at table id))))
 
-(defun projected-vertex (world overlay ref)
-  (when (and (handle-p ref) (eq (handle-kind ref) :vertex)
-             (< (handle-id ref) (length (entity-table-rows (world-vertices world)))))
-    (let ((row (projected-row (tx-overlay-vertices overlay) (world-vertices world)
-                              (handle-id ref))))
-      (when (and row (eq ref (vertex-handle row)))
-        row))))
+(defun projected-vertex (overlay ref)
+  (let ((table (scope-vertices (tx-overlay-scope overlay))))
+    (when (and (handle-p ref) (eq (handle-kind ref) :vertex)
+               (< (handle-id ref) (length (entity-table-rows table))))
+      (let ((row (projected-row (tx-overlay-vertices overlay) table (handle-id ref))))
+        (when (and row (eq ref (vertex-handle row)))
+          row)))))
 
-(defun projected-port (world overlay ref slot)
+(defun projected-port (overlay ref slot)
   (let ((index (port-index ref slot)))
     (multiple-value-bind (edge written-p) (gethash index (tx-overlay-ports overlay))
-      (if written-p edge (aref (world-ports world) index)))))
+      (if written-p edge (aref (scope-ports (tx-overlay-scope overlay)) index)))))
+
+(defun projected-bindings (overlay)
+  (or (tx-overlay-bindings overlay)
+      (when (tx-overlay-owner overlay)
+        (carrier-bindings (tx-overlay-owner overlay)))))
+
+(defun bound-interior-port-p (overlay ref port)
+  (some (lambda (binding)
+          (when binding
+            (let ((end (binding-target binding)))
+              (and (eq ref (endpoint-vertex end)) (= port (endpoint-port end))))))
+        (projected-bindings overlay)))
 
 (defun stage-port (overlay ref slot edge)
   (setf (gethash (port-index ref slot) (tx-overlay-ports overlay)) edge))
@@ -106,7 +130,9 @@
 (defun projected-patch (world overlay id)
   (or (gethash id (tx-overlay-patches overlay))
       (setf (gethash id (tx-overlay-patches overlay))
-            (copy-patch (aref (world-patches world) id)))))
+            (copy-patch (if (tx-overlay-owner overlay)
+                            (carrier-pool (tx-overlay-owner overlay))
+                            (aref (world-patches world) id))))))
 
 (defun reserve-handle (layer table kind)
   (let* ((free (entity-table-free table))
@@ -121,9 +147,26 @@
   (incf (tx-overlay-edits overlay) edits)
   (values :staged ref))
 
-(defun patch-admits-child-p (world index projected)
-  (let ((opening (patch-children (aref (world-patches world) index))))
-    (< (patch-children projected) (max +patch-cap+ opening))))
+(defun tx-room-p (layer table count)
+  (let ((allocations (tx-layer-allocations layer)))
+    (<= (+ count (length allocations))
+        (min (length (entity-table-free table)) (array-dimension allocations 0)))))
+
+(defun tx-occupancy-allows-p (world overlay index projected delta)
+  (if (tx-overlay-owner overlay)
+      (let* ((table (scope-vertices (tx-overlay-scope overlay)))
+             (opening (table-live-count table))
+             (count opening))
+        (maphash (lambda (id row)
+                   (incf count (- (if row 1 0) (if (row-at table id) 1 0))))
+                 (tx-layer-rows (tx-overlay-vertices overlay)))
+        (<= (+ count delta) (max +patch-cap+ opening)))
+      (let ((opening (patch-children (aref (world-patches world) index))))
+        (<= (+ (patch-children projected) delta) (max +patch-cap+ opening)))))
+
+(defun adjust-tx-occupancy (overlay patch delta)
+  (unless (tx-overlay-owner overlay)
+    (incf (patch-children patch) delta)))
 
 (defun tx-new-atom (tx bit)
   (check-type bit bit)
@@ -131,18 +174,20 @@
     (let* ((payer (tx-overlay-payer overlay))
            (patch (projected-patch world overlay payer))
            (layer (tx-overlay-vertices overlay)))
-      (unless (patch-admits-child-p world payer patch) (reject-edit :scope-cap))
+      (unless (and (tx-occupancy-allows-p world overlay payer patch 1)
+                   (tx-room-p layer (scope-vertices (tx-overlay-scope overlay)) 1))
+        (reject-edit :scope-cap))
       (when (< (patch-active patch) 2) (reject-edit :no-energy))
       (when (zerop (patch-matter patch)) (reject-edit :no-matter))
-      (let ((ref (reserve-handle layer (world-vertices world) :vertex)))
+      (let ((ref (reserve-handle layer (scope-vertices (tx-overlay-scope overlay)) :vertex)))
         (debit-energy patch 2)
         (decf (patch-matter patch))
-        (incf (patch-children patch))
+        (adjust-tx-occupancy overlay patch 1)
         (stage-row overlay layer ref (make-vertex ref payer bit))))))
 
 (defun tx-write-bit (tx ref bit)
   (with-tx-edit (tx world overlay)
-    (let ((vertex (projected-vertex world overlay ref))
+    (let ((vertex (projected-vertex overlay ref))
           (payer (tx-overlay-payer overlay)))
       (unless vertex (reject-edit :stale-handle))
       (unless (and (not (vertex-carrier vertex))
@@ -165,20 +210,21 @@
 
 (defun tx-delete-atom (tx ref)
   (with-tx-edit (tx world overlay)
-    (let ((vertex (projected-vertex world overlay ref))
+    (let ((vertex (projected-vertex overlay ref))
           (payer (tx-overlay-payer overlay)))
       (unless vertex (reject-edit :stale-handle))
       (unless (and (not (vertex-carrier vertex))
                    (patches-local-p world payer (vertex-patch vertex)))
         (reject-edit :permission-denied))
       (dotimes (port +primitive-ports+)
-        (when (projected-port world overlay ref port) (reject-edit :blocked-port)))
+        (when (or (projected-port overlay ref port) (bound-interior-port-p overlay ref port))
+          (reject-edit :blocked-port)))
       (let ((patch (projected-patch world overlay payer))
             (owner (projected-patch world overlay (vertex-patch vertex))))
         (when (zerop (patch-active patch)) (reject-edit :no-energy))
         (debit-energy patch 1)
         (incf (patch-matter owner))
-        (decf (patch-children owner))
+        (adjust-tx-occupancy overlay owner -1)
         (stage-row overlay (tx-overlay-vertices overlay) ref nil)))))
 
 (defun tx-add-edge (tx &rest pairs)
@@ -190,7 +236,7 @@
                         pairs))
       (reject-edit :permission-denied))
     (let* ((payer (tx-overlay-payer overlay))
-           (vertices (loop for pair in pairs collect (projected-vertex world overlay (first pair))))
+           (vertices (loop for pair in pairs collect (projected-vertex overlay (first pair))))
            (cost (1+ (length pairs))))
       (when (member nil vertices) (reject-edit :stale-handle))
       (loop for (vertex . others) on vertices
@@ -204,13 +250,16 @@
             for vertex in vertices
             do (unless (and (vertex-port-p vertex port)
                             (not (member ref others :key #'first))
-                            (null (projected-port world overlay ref port)))
+                            (not (bound-interior-port-p overlay ref port))
+                            (null (projected-port overlay ref port)))
                  (reject-edit :blocked-port)))
       (let ((patch (projected-patch world overlay payer))
             (layer (tx-overlay-edges overlay)))
+        (unless (tx-room-p layer (scope-edges (tx-overlay-scope overlay)) 1)
+          (reject-edit :scope-cap))
         (when (< (patch-active patch) cost) (reject-edit :no-energy))
         (when (zerop (patch-matter patch)) (reject-edit :no-matter))
-        (let* ((ref (reserve-handle layer (world-edges world) :edge))
+        (let* ((ref (reserve-handle layer (scope-edges (tx-overlay-scope overlay)) :edge))
                (endpoints (loop for (vertex port) in pairs collect (make-endpoint vertex port))))
           (debit-energy patch cost)
           (decf (patch-matter patch))
@@ -220,16 +269,16 @@
 
 (defun tx-delete-edge (tx ref port)
   (with-tx-edit (tx world overlay)
-    (let ((vertex (projected-vertex world overlay ref))
+    (let ((vertex (projected-vertex overlay ref))
           (payer (tx-overlay-payer overlay)))
       (unless vertex (reject-edit :stale-handle))
       (unless (patches-local-p world payer (vertex-patch vertex))
         (reject-edit :permission-denied))
       (unless (vertex-port-p vertex port) (reject-edit :blocked-port))
-      (let ((edge (projected-port world overlay ref port)))
+      (let ((edge (projected-port overlay ref port)))
         (unless edge (reject-edit :no-match))
         (let* ((layer (tx-overlay-edges overlay))
-               (row (projected-row layer (world-edges world) (handle-id edge)))
+               (row (projected-row layer (scope-edges (tx-overlay-scope overlay)) (handle-id edge)))
                (patch (projected-patch world overlay payer))
                (owner (projected-patch world overlay (hedge-payer row))))
           (when (zerop (patch-active patch)) (reject-edit :no-energy))
@@ -273,26 +322,34 @@
            (patch-ids (sorted-keys patches)))
       (when (or (plusp (length (tx-layer-allocations vertices)))
                 (some (lambda (id)
-                        (let ((before (row-at (world-vertices world) id))
+                        (let ((before (row-at (scope-vertices (tx-overlay-scope overlay)) id))
                               (after (gethash id (tx-layer-rows vertices))))
                           (or (null after)
                               (and before (/= (vertex-patch before) (vertex-patch after))))))
                       vertex-ids))
         (setf (world-schedule world) nil))
-      (publish-layer vertices (world-vertices world) vertex-ids)
-      (publish-layer edges (world-edges world) edge-ids)
+      (publish-layer vertices (scope-vertices (tx-overlay-scope overlay)) vertex-ids)
+      (publish-layer edges (scope-edges (tx-overlay-scope overlay)) edge-ids)
       (dolist (id port-ids)
-        (setf (aref (world-ports world) id) (gethash id ports)))
-      (dolist (id patch-ids)
-        (setf (aref (world-patches world) id) (gethash id patches))))
+        (setf (aref (scope-ports (tx-overlay-scope overlay)) id) (gethash id ports)))
+      (if (tx-overlay-owner overlay)
+          (let ((owner (tx-overlay-owner overlay)))
+            (when patch-ids (setf (carrier-pool owner) (gethash 0 patches)))
+            (when (tx-overlay-bindings overlay)
+              (setf (carrier-bindings owner) (tx-overlay-bindings overlay)))
+            (when (or vertex-ids edge-ids port-ids (tx-overlay-bindings overlay))
+              (setf (carrier-program owner) :unread)
+              (incf (carrier-version owner))))
+          (dolist (id patch-ids)
+            (setf (aref (world-patches world) id) (gethash id patches)))))
     (dolist (event (nreverse (tx-overlay-ribbon-events overlay)))
       (publish-ribbon-event world event))
     (clear-overlay overlay)
     :commit-ok))
 
-(defun transact (world payer edit-function)
+(defun transact (world payer edit-function &key scope-path)
   "Pay for one attempt, call EDIT-FUNCTION with its ticket, and commit on success."
-  (multiple-value-bind (tx status) (begin-tx world payer)
+  (multiple-value-bind (tx status) (begin-tx world payer :scope-path scope-path)
     (if tx
         (unwind-protect
              (progn (funcall edit-function tx)

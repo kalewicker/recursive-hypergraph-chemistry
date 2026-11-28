@@ -52,7 +52,8 @@
   (multiple-value-bind (tx status) (begin-tx world payer :actor self :anchor anchor)
     (unless tx (return-from ribbon-attempt status))
     (unwind-protect
-         (let ((program (cached-ribbon-program (vertex-carrier (vertex-at world self)) (world-decoder-mode world))))
+         (let ((program (cached-ribbon-program (vertex-carrier (vertex-at world self))
+                                               (world-decoder-mode world) (world-hierarchy-p world))))
            (unless program (return-from ribbon-attempt :invalid-carrier))
            (multiple-value-bind (matches outcome)
                (collect-matches world payer program self anchor candidates)
@@ -138,12 +139,12 @@
     world))
 
 (defun make-e02-smoke-world (seed &key (b1 t) (upkeep t) (sources :heterogeneous)
-                                       (decoder-mode :strict) (editable-ribbons t))
+                                       (decoder-mode :strict) (editable-ribbons t) hierarchy)
   (let* ((matter (loop for patch below 16
                        collect (if (member patch *smoke-seed-patches*) 256 48)))
          ;; Paid ordinary initialization uses 57 U at each patch.
          (world (make-flat-world :width 4 :height 4 :seed seed :upkeep upkeep
-                                 :decoder-mode decoder-mode :editable-ribbons editable-ribbons
+                                 :decoder-mode decoder-mode :editable-ribbons editable-ribbons :hierarchy hierarchy
                                  :reserves (loop for m in matter for patch from 0
                                                  collect (list patch m 185 327)))))
     (populate-ordinary-patches world seed 8)
@@ -167,4 +168,4 @@
            (apply #'make-e01-smoke-world seed :fixed-ribbons (eq :fixed-ribbons initialization)
                   :sources (rhg.config:config-sources config) options))
           (t (apply #'make-e02-smoke-world seed :b1 (eq :b1 initialization)
-                    :sources (rhg.config:config-sources config) options)))))
+                    :hierarchy (string= "E04" experiment) :sources (rhg.config:config-sources config) options)))))

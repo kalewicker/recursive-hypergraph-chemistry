@@ -1,7 +1,7 @@
 (in-package #:rhg.engine)
 
 (defun projected-local-rows (world overlay refs)
-  (let ((rows (mapcar (lambda (ref) (projected-vertex world overlay ref)) refs))
+  (let ((rows (mapcar (lambda (ref) (projected-vertex overlay ref)) refs))
         (payer (tx-overlay-payer overlay)))
     (cond ((member nil rows) (values nil :stale-handle))
           ((some (lambda (row) (not (patches-local-p world payer (vertex-patch row)))) rows)
@@ -46,13 +46,15 @@
     copy))
 
 (defun ribbon-retarget (scope existing to)
-  (destructuring-bind (old-from old-to) (hedge-endpoints existing)
-    (let* ((ref (hedge-handle existing))
-           (copy (ribbon-link ref (endpoint-vertex old-from) to)))
-      (setf (upkeep-record-misses copy) (upkeep-record-misses existing)
-            (aref (entity-table-rows (scope-edges scope)) (handle-id ref)) copy
-            (ribbon-port scope (endpoint-vertex old-to) 0) nil
-            (ribbon-port scope to 0) ref))))
+  (let* ((ends (hedge-endpoints existing))
+         (old-from (find 1 ends :key #'endpoint-port))
+         (old-to (find 0 ends :key #'endpoint-port))
+         (ref (hedge-handle existing))
+         (copy (make-hedge ref 0 (list old-from (make-endpoint to 0)))))
+    (setf (upkeep-record-misses copy) (upkeep-record-misses existing)
+          (aref (entity-table-rows (scope-edges scope)) (handle-id ref)) copy
+          (ribbon-port scope (endpoint-vertex old-to) 0) nil
+          (ribbon-port scope to 0) ref)))
 
 (defun ribbon-insert (scope after bytes)
   (let ((next (ribbon-next scope after))
@@ -82,8 +84,8 @@
   (let ((code (and carrier (aref (carrier-bindings carrier) 1))))
     (and code (member (binding-direction code) (list access :both)))))
 
-(defun selector-degree (world overlay selector)
-  (loop for slot below +primitive-ports+ count (projected-port world overlay selector slot)))
+(defun selector-degree (overlay selector)
+  (loop for slot below +primitive-ports+ count (projected-port overlay selector slot)))
 
 (defun reserve-ribbon-edit (world overlay edits energy matter)
   (let ((patch (projected-patch world overlay (tx-overlay-payer overlay))))
@@ -99,7 +101,7 @@
   (let ((actor (tx-overlay-actor overlay)))
     (push (make-ribbon-event world (if actor :endogenous :fixture) operation exterior (carrier-version carrier)
                              :actor actor :anchor (tx-overlay-anchor overlay)
-                             :source (carrier-identity source) :details details)
+                             :source (carrier-identity source) :details details :scope-path (tx-overlay-path overlay))
           (tx-overlay-ribbon-events overlay)))
   (let ((ref (vertex-handle exterior)))
     (stage-row overlay (tx-overlay-vertices overlay) ref
@@ -116,7 +118,7 @@
       (when failure (reject-edit failure))
       (destructuring-bind (target-row selector-row payload-row) rows
         (let ((carrier (vertex-carrier target-row))
-              (mode (mod (selector-degree world overlay selector) 4)))
+              (mode (mod (selector-degree overlay selector) 4)))
           (unless (and (code-access-p carrier :in)
                        (not (vertex-carrier selector-row))
                        (or (oddp mode) (not (vertex-carrier payload-row))))
@@ -172,7 +174,7 @@
           (let* ((source-bytes (walk-ribbon donor 1))
                  (refs (ribbon-references recipient 1))
                  (length (length source-bytes))
-                 (count (1+ (mod (selector-degree world overlay selector)
+                 (count (1+ (mod (selector-degree overlay selector)
                                  (if (zerop flag) 2 4))))
                  (edits (+ 1 (* 2 count))))
             (unless (and source-bytes refs) (reject-edit :no-match))
@@ -196,6 +198,7 @@
   "Move a root vertex one cardinal patch, preserving its incident edges."
   (check-type flag bit)
   (with-tx-edit (tx world overlay)
+    (when (tx-overlay-owner overlay) (reject-edit :permission-denied))
     (multiple-value-bind (rows failure) (projected-local-rows world overlay (list ref))
       (when failure (reject-edit failure))
       (when (eq ref self) (reject-edit :permission-denied))
@@ -204,7 +207,7 @@
              (destination (cardinal-neighbor world source (+ (* 2 (vertex-state vertex)) flag)))
              (patch (projected-patch world overlay (tx-overlay-payer overlay))))
         (dotimes (slot +primitive-ports+)
-          (let ((edge (projected-port world overlay ref slot)))
+          (let ((edge (projected-port overlay ref slot)))
             (when edge
               (let ((row (projected-row (tx-overlay-edges overlay) (world-edges world)
                                         (handle-id edge))))
@@ -213,12 +216,12 @@
                       unless (or (eq ref neighbor)
                                  (patches-local-p
                                   world destination
-                                  (vertex-patch (projected-vertex world overlay neighbor))))
+                                  (vertex-patch (projected-vertex overlay neighbor))))
                         do (reject-edit :blocked-port))))))
         (unless (= source destination)
           (let ((from (projected-patch world overlay source))
                 (to (projected-patch world overlay destination)))
-            (unless (patch-admits-child-p world destination to) (reject-edit :scope-cap))
+            (unless (tx-occupancy-allows-p world overlay destination to 1) (reject-edit :scope-cap))
             (decf (patch-children from))
             (incf (patch-children to))))
         (when (< (patch-active patch) 2) (reject-edit :no-energy))
