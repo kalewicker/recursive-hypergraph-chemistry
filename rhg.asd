@@ -35,7 +35,7 @@
   :serial t
   :components ((:file "tests/m0") (:file "tests/m1") (:file "tests/m2") (:file "tests/upkeep")
                (:file "tests/variation") (:file "tests/decoder") (:file "tests/containment") (:file "tests/interface")
-               (:file "tests/calls"))
+               (:file "tests/calls") (:file "tests/checkpoint"))
   :perform (test-op (operation component)
              (declare (ignore operation component))
              (uiop:symbol-call :rhg.tests :run-tests)
@@ -46,4 +46,5 @@
              (uiop:symbol-call :rhg.tests :run-decoder-tests)
              (uiop:symbol-call :rhg.tests :run-containment-tests)
              (uiop:symbol-call :rhg.tests :run-interface-tests)
-             (uiop:symbol-call :rhg.tests :run-call-tests)))
+             (uiop:symbol-call :rhg.tests :run-call-tests)
+             (uiop:symbol-call :rhg.tests :run-checkpoint-tests)))

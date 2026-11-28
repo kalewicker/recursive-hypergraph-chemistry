@@ -60,21 +60,19 @@
          (bytes (sb-ext:string-to-octets text :external-format :utf-8)))
     (rhg.util:fnv1a-64-bytes bytes)))
 
-(defun checkpoint-world (world pathname)
-  "Write a versioned, atomic checkpoint of a quiescent world."
-  (when (and (world-scratch world) (tx-overlay-ticket (world-scratch world)))
-    (error "Cannot checkpoint an open transaction."))
-  (validate-world world)
-  (let* ((path (merge-pathnames pathname))
-         (form (snapshot-world world)))
-    (uiop:with-temporary-file (:stream stream :pathname temporary
-                               :directory (uiop:pathname-directory-pathname path))
-      (with-standard-io-syntax
-        (write (list (snapshot-checksum form) form) :stream stream :pretty nil)
-        (terpri stream))
-      :close-stream
-      (uiop:rename-file-overwriting-target temporary path))
-    path))
+(defun write-checkpoint-form (form path &optional before-publish)
+  (uiop:with-temporary-file (:stream stream :pathname temporary
+                             :directory (uiop:pathname-directory-pathname path))
+    (with-standard-io-syntax
+      (write (list (snapshot-checksum form) form) :stream stream :pretty nil)
+      (terpri stream))
+    :close-stream
+    (when before-publish (funcall before-publish))
+    (uiop:rename-file-overwriting-target temporary path)))
+
+(defun previous-checkpoint-path (path)
+  (merge-pathnames (concatenate 'string (file-namestring path) ".previous")
+                   (uiop:pathname-directory-pathname path)))
 
 (defun restore-patch (form)
   (destructuring-bind (matter active spent children source-rate) form
@@ -179,6 +177,7 @@
     (assert (= (length bindings) (if (member version '(:rhg-ribbon-6 :rhg-ribbon-7)) +port-slots+ 2)))
     (check-type misses (integer 0 3))
     (check-type revision (integer 0))
+    (assert (= (length form) (if (member version '(:rhg-ribbon-6 :rhg-ribbon-7)) 7 6)))
     (let* ((vertex-capacity (length (third tokens)))
            (edge-capacity (length (third links)))
            (scope (make-root-scope (make-entity-table vertex-capacity)
@@ -207,6 +206,32 @@
       (restore-mailboxes scope mailboxes)
       carrier)))
 
+(defun checkpoint-identity-p (identity versioned)
+  (and (= (length identity) (if versioned 3 2))
+       (typep (first identity) '(integer 0))
+       (typep (second identity) '(integer 1))
+       (or (not versioned) (typep (third identity) '(integer 0)))))
+
+(defun validate-checkpoint-event (event attempt)
+  ;; A checkpoint promoted from v4 may still carry events without scope paths.
+  (assert (equal (loop for key in event by #'cddr collect key)
+                 (if (= (length event) 18)
+                     '(:attempt :origin :operation :target :new-version :actor :anchor :source :details)
+                     '(:attempt :origin :operation :target :new-version :actor :anchor :source :details :scope-path))))
+  (destructuring-bind (&key ((:attempt event-attempt)) origin operation target new-version actor
+                            anchor source details scope-path)
+      event
+    (declare (ignore details))
+    (assert (typep event-attempt `(integer 0 ,attempt)))
+    (assert (find origin *ribbon-event-origins*))
+    (check-type operation keyword)
+    (assert (checkpoint-identity-p target t))
+    (assert (or (null new-version) (typep new-version '(integer 0))))
+    (assert (or (null actor) (checkpoint-identity-p actor t)))
+    (assert (or (null anchor) (checkpoint-identity-p anchor nil)))
+    (assert (or (null source) (checkpoint-identity-p source t)))
+    (assert (every (lambda (identity) (checkpoint-identity-p identity nil)) scope-path))))
+
 (defun restore-snapshot (form)
   (destructuring-bind (version width height matter tokens seed attempt epoch outcomes patches vertices edges
                         &optional (upkeep nil upkeep-supplied-p) (maintenance nil counts-supplied-p)
@@ -221,7 +246,18 @@
         (error "Unsupported checkpoint version or shape."))
       (check-type attempt rhg.util:u64)
       (check-type epoch rhg.util:u64)
+      (check-type width (integer 1 256))
+      (check-type height (integer 1 256))
+      (check-type matter (integer 0))
+      (check-type tokens (integer 0))
+      ;; Compare declared capacities to the actual data before allocating the world.
+      (assert (= (length patches) (* width height)))
+      (assert (= (+ matter +edit-limit+) (length (third vertices)) (length (third edges))))
       (assert (= epoch (floor attempt +fast-epoch-attempts+)))
+      (when has-ribbon-state
+        (assert (= (length ribbon-state)
+                   (ecase version (:rhg-ribbon-4 5) (:rhg-ribbon-5 6)
+                                  (:rhg-ribbon-6 10) (:rhg-ribbon-7 13)))))
       (destructuring-bind (mode editable event-count events origin-counts &optional hierarchy interfaces mailboxes (contacts 0) (scoped-attempts 0)
                              calls (cache t) call-metrics)
           (if has-ribbon-state ribbon-state '(:strict t 0 nil (0 0 0)))
@@ -236,7 +272,10 @@
                                       :decoder-mode mode :editable-ribbons editable :hierarchy hierarchy :interfaces interfaces :interior-contacts contacts
                                       :calls calls :cache cache
                                       :reserves (list (list 0 matter tokens 0)))))
-          (when call-metrics
+          (when (eq version :rhg-ribbon-7)
+            (assert (and (= (length call-metrics) 8)
+                         (equal (loop for key in call-metrics by #'cddr collect key)
+                                '(:committed-calls :peak-frames :match-checks :vm-instructions))))
             (destructuring-bind (&key committed-calls peak-frames match-checks vm-instructions) call-metrics
               (check-type committed-calls (integer 0))
               (check-type peak-frames (integer 0 8))
@@ -248,6 +287,7 @@
                     (world-vm-instructions world) vm-instructions)))
           (setf (world-ribbon-event-count world) (- event-count (length events)))
           (dolist (event events)
+            (validate-checkpoint-event event attempt)
             (publish-ribbon-event world event))
           (assert (every #'<= (world-ribbon-origin-counts world) origin-counts))
           (replace (world-ribbon-origin-counts world) origin-counts)
@@ -276,13 +316,61 @@
           (validate-world world)
           world)))))
 
-(defun restore-world (pathname)
+(define-condition invalid-checkpoint (error)
+  ((path :initarg :path :reader invalid-checkpoint-path)
+   (cause :initarg :cause :reader invalid-checkpoint-cause))
+  (:report (lambda (condition stream)
+             (format stream "Invalid checkpoint ~A: ~A" (invalid-checkpoint-path condition)
+                     (invalid-checkpoint-cause condition)))))
+
+(defun reject-checkpoint-macro (stream character)
+  (declare (ignore stream))
+  (error "Reader macro ~S is outside the checkpoint format." character))
+
+(defun checkpoint-literals-p (form)
+  (loop with pending = (list form)
+        while pending
+        for node = (pop pending)
+        do (cond ((consp node) (push (cdr node) pending) (push (car node) pending))
+                 ((or (typep node 'boolean) (keywordp node) (integerp node)))
+                 (t (return nil)))
+        finally (return t)))
+
+(defun read-checkpoint (pathname)
   (with-open-file (stream pathname :external-format :utf-8)
-    (with-standard-io-syntax
-      (let ((*read-eval* nil)
-            (eof (gensym)))
-        (destructuring-bind (checksum form) (read stream)
-          (unless (and (eq (read stream nil eof) eof)
-                       (= checksum (snapshot-checksum form)))
-            (error "Checkpoint checksum or framing mismatch."))
-          (restore-snapshot form))))))
+    (handler-case
+        (with-standard-io-syntax
+          (let ((*read-eval* nil)
+                (*readtable* (copy-readtable nil))
+                (eof (gensym)))
+            ;; Checkpoints contain lists, keywords, booleans, and integers.
+            ;; In particular, dispatch syntax can construct cycles or arrays.
+            (dolist (character '(#\# #\" #\' #\` #\,))
+              (set-macro-character character #'reject-checkpoint-macro))
+            (destructuring-bind (checksum form) (read stream)
+              (unless (and (typep checksum 'rhg.util:u64)
+                           (eq (read stream nil eof) eof)
+                           (checkpoint-literals-p form)
+                           (= checksum (snapshot-checksum form)))
+                (error "Checkpoint checksum or framing mismatch."))
+              (values (restore-snapshot form) form))))
+      (file-error (condition) (error condition))
+      (error (condition) (error 'invalid-checkpoint :path pathname :cause condition)))))
+
+(defun restore-world (pathname)
+  (nth-value 0 (read-checkpoint pathname)))
+
+(defun checkpoint-world (world pathname)
+  "Publish the quiescent world, preserving a valid replaced file as PATHNAME.previous."
+  (when (and (world-scratch world) (tx-overlay-ticket (world-scratch world)))
+    (error "Cannot checkpoint an open transaction."))
+  (validate-world world)
+  (let* ((path (merge-pathnames pathname))
+         (form (snapshot-world world))
+         (prior (when (probe-file path)
+                  (handler-case (nth-value 1 (read-checkpoint path))
+                    (invalid-checkpoint () nil)))))
+    (write-checkpoint-form form path
+                           (when prior
+                             (lambda () (write-checkpoint-form prior (previous-checkpoint-path path)))))
+    path))
