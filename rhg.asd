@@ -10,7 +10,11 @@
 
 (asdf:defsystem "rhg/engine"
   :depends-on ("rhg/core")
-  :components ((:file "src/world")))
+  :serial t
+  :components ((:file "src/store/store")
+               (:file "src/physics/ledger")
+               (:file "src/tx/tx")
+               (:file "src/world")))
 
 (asdf:defsystem "rhg/cli"
   :depends-on ("rhg/engine")
@@ -18,7 +22,9 @@
 
 (asdf:defsystem "rhg/tests"
   :depends-on ("rhg/cli")
-  :components ((:file "tests/m0"))
+  :serial t
+  :components ((:file "tests/m0") (:file "tests/m1"))
   :perform (test-op (operation component)
              (declare (ignore operation component))
-             (uiop:symbol-call :rhg.tests :run-tests)))
+             (uiop:symbol-call :rhg.tests :run-tests)
+             (uiop:symbol-call :rhg.tests :run-m1-tests)))

@@ -11,6 +11,7 @@
   (let* ((config (rhg.config:read-config pathname))
          (world (rhg.engine:make-world config))
          (attempts (rhg.engine:run-world world (rhg.config:config-max-attempts config))))
+    (rhg.engine:validate-world world)
     (format t "(:experiment ~S :attempts ~D :empty-active-world ~D :commits 0)~%"
             "E00" attempts attempts)))
 

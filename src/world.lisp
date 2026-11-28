@@ -1,16 +1,7 @@
-(defpackage #:rhg.engine
-  (:use #:cl)
-  (:export #:make-world #:step-world #:run-world #:world-attempt-clock
-           #:world-prng-state))
-
 (in-package #:rhg.engine)
 
-(defstruct (world (:constructor %make-world (prng)))
-  (prng (rhg.util:make-prng 0) :type rhg.util:prng :read-only t)
-  (attempt-clock 0 :type rhg.util:u64))
-
 (defun make-world (config)
-  (%make-world (rhg.util:make-prng (rhg.config:config-seed config))))
+  (make-flat-world :seed (rhg.config:config-seed config)))
 
 (defun world-prng-state (world)
   (rhg.util:prng-state (world-prng world)))
