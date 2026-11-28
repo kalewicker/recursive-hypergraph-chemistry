@@ -83,7 +83,7 @@
          (row (rhg.engine::vertex-at world shell))
          (carrier (rhg.engine::vertex-carrier row)))
     (fixture-bond world 1 (list neighbor 0) (list shell 0))
-    (assert (rhg.engine::fixed-program carrier))
+    (assert (rhg.engine::cached-ribbon-program carrier))
     ;; Fixture preloads three misses on the binding and first link. This
     ;; epoch can pay for the exterior edge from its separate payer.
     (setf (rhg.engine::upkeep-record-misses (aref (rhg.engine::carrier-bindings carrier) 0)) 3
@@ -92,7 +92,7 @@
     (rhg.engine:run-world world 16384)
     (assert (rhg.engine::vertex-at world shell))
     (assert (null (rhg.engine:port-edge world neighbor 0)))
-    (assert (null (rhg.engine::fixed-program carrier)))
+    (assert (null (rhg.engine::cached-ribbon-program carrier)))
     (assert (zerop (rhg.engine:active-anchor-count world)))
     (assert (= 1 (maintenance world :root-edges-lost)))
     (assert (= 1 (maintenance world :bindings-lost)))
@@ -111,9 +111,13 @@
   (let* ((world (rhg.engine::make-e01-smoke-world 101))
          (form (subseq (rhg.engine::snapshot-world world) 0 12)))
     (setf (first form) :rhg-fixed-1)
-    (dolist (row (third (nth 10 form)))
-      (when (and row (fourth row))
-        (setf (fourth row) (list (first (fourth row)) t (sixth (fourth row))))))
+    (loop for row in (third (nth 10 form)) for id from 0
+          when (and row (fourth row))
+            do (let* ((vertex (rhg.engine::row-at (rhg.engine::world-vertices world) id))
+                      (carrier (rhg.engine::vertex-carrier vertex)))
+                 (setf (fourth row)
+                       (list (coerce (rhg.engine::walk-ribbon carrier) 'list)
+                             t (rhg.engine::snapshot-patch (rhg.engine::carrier-pool carrier))))))
     (setf (third (nth 11 form))
           (mapcar (lambda (row) (when row (subseq row 0 2))) (third (nth 11 form))))
     (let ((restored (rhg.engine::restore-snapshot form)))

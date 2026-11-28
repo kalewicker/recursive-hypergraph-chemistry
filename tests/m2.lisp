@@ -30,7 +30,7 @@
                     (#x41 #x10)                 ; truncated
                     (#x41 #x10 #x25 #x01)      ; duplicate ROOT
                     (#x41 #x10 #x25 #x0B #x25) ; guard after action
-                    (#x41 #x23 #x25)))         ; mobility belongs to M3
+                    (#x41 #x21 #x24 #x25)))    ; calls belong to M5
     (let ((world (rhg.engine:make-flat-world :width 1 :height 1 :reserves '((0 32 4 0)))))
       (rhg.engine:install-ribbon world 0 (apply #'rhg.engine::token-vector tokens))
       (assert (eq :invalid-carrier (rhg.engine:step-world world)))
@@ -53,7 +53,7 @@
     (fixture-bond world 0 (list a 0) (list b 0))
     (fixture-bond world 0 (list b 1) (list c 1) (list d 1))
     (labels ((program (self)
-               (rhg.engine::fixed-program (rhg.engine::vertex-carrier (rhg.engine::vertex-at world self))))
+               (rhg.engine::cached-ribbon-program (rhg.engine::vertex-carrier (rhg.engine::vertex-at world self))))
              (actual (self anchor &optional (fuel 256))
                (rhg.engine::collect-matches world 0 (program self) self anchor candidates :fuel fuel)))
       ;; Enumerate all ordered choices with an oracle based on the supplied
@@ -84,7 +84,7 @@
          (b (fixture-atom world 0 1))
          (carrier (rhg.engine:install-ribbon world 0 rhg.engine::*s1-flip*)))
     (fixture-bond world 0 (list a 0) (list b 0))
-    (assert (eq :commit-ok (rhg.engine::fixed-attempt world 0 carrier a (list a b carrier))))
+    (assert (eq :commit-ok (rhg.engine::ribbon-attempt world 0 carrier a (list a b carrier))))
     (assert (= 1 (rhg.engine:atom-state world a)))
     (expect-balances world 0 57 28 12)
     (assert (rhg.engine:validate-world world)))
@@ -96,7 +96,7 @@
                    world 0 (rhg.engine::token-vector
                             #x41 #x53 #x15 #x25 #x2C #x26 #x2C #x11 #x26
                             #x16 #x25 #x2C #x14 #x26))))
-    (assert (eq :commit-ok (rhg.engine::fixed-attempt world 0 carrier a (list a carrier))))
+    (assert (eq :commit-ok (rhg.engine::ribbon-attempt world 0 carrier a (list a carrier))))
     (assert (equal '(2 0) (multiple-value-list (rhg.engine:inventory world))))
     (assert (null (rhg.engine:port-edge world a 0)))
     (expect-balances world 0 29 8 12)

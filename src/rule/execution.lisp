@@ -5,13 +5,13 @@
 (defstruct (ribbon-program (:constructor make-program (binders tests actions)))
   binders tests actions)
 
-(defun decode-fixed-ribbon (bytes)
-  "Decode the fixed-rule subset of the strict v0.2 ISA. Invalid programs are inert."
+(defun decode-strict-ribbon (bytes)
+  "Decode the implemented subset of the strict v0.2 ISA. Invalid programs are inert."
   (unless (and bytes (plusp (length bytes)) (member (aref bytes 0) '(#x01 #x41)))
-    (return-from decode-fixed-ribbon nil))
+    (return-from decode-strict-ribbon nil))
   (let ((cursor 1) (section 0) (bound 2) (edges 0) (guards 0)
         (binders nil) (tests nil) (actions nil))
-    (labels ((invalid () (return-from decode-fixed-ribbon nil))
+    (labels ((invalid () (return-from decode-strict-ribbon nil))
              (operand (kind)
                (when (>= cursor (length bytes)) (invalid))
                (let ((role (logand #x3F (aref bytes cursor))))
@@ -46,12 +46,13 @@
                                                (#x0A '(v p))
                                                ((#x0B #x0C) '(v)))))
                         tests))
-                 ((member opcode '(#x10 #x11 #x13 #x14 #x15 #x16))
+                 ((member opcode '(#x10 #x11 #x12 #x13 #x14 #x15 #x16 #x1F #x20 #x23))
                   (when (>= (length actions) 16) (invalid))
                   (setf section 2)
                   (let ((args (mapcar #'operand
                                       (case opcode
-                                        ((#x10 #x11 #x14) '(v))
+                                        ((#x10 #x11 #x12 #x14 #x23) '(v))
+                                        ((#x1F #x20) '(v v v))
                                         (#x16 '(v p))
                                         (#x15 (if (zerop flag) '(v p v p) '(v p v p v p)))))))
                     (when (= opcode #x13)
@@ -67,9 +68,9 @@
                            (position (rule-instruction-opcode item) '(5 4 2 3))))
        (nreverse tests) (nreverse actions)))))
 
-(defun fixed-program (carrier)
+(defun cached-ribbon-program (carrier)
   (when (eq (carrier-program carrier) :unread)
-    (setf (carrier-program carrier) (decode-fixed-ribbon (walk-ribbon carrier))))
+    (setf (carrier-program carrier) (decode-strict-ribbon (walk-ribbon carrier))))
   (carrier-program carrier))
 
 (defun binder-matches-p (item row)
@@ -166,8 +167,8 @@
             (cond (matches :matched) (exhausted :match-budget) (t :no-match))
             checks)))
 
-(defun execute-fixed-program (tx program regs)
-  ;; The strict decoder admits at most sixteen actions and each stages one edit.
+(defun execute-ribbon-program (tx program regs)
+  ;; The strict decoder bounds instructions. Each op reserves its own edit cost.
   (dolist (item (ribbon-program-actions program) :staged)
     (let* ((args (rule-instruction-operands item))
            (a (aref regs (first args)))
@@ -176,6 +177,7 @@
              (ecase (rule-instruction-opcode item)
                (#x10 (tx-flip tx a))
                (#x11 (tx-set-bit tx a bit))
+               (#x12 (tx-set-role tx a bit (aref regs 1)))
                (#x13 (multiple-value-bind (status ref) (tx-new-atom tx bit)
                         (when (eq status :staged)
                           (setf (aref regs (first args)) ref))
@@ -184,6 +186,9 @@
                (#x15 (apply #'tx-add-edge tx
                             (loop for (r p) on args by #'cddr
                                   collect (list (aref regs r) p))))
-               (#x16 (tx-delete-edge tx a (second args))))))
+               (#x16 (tx-delete-edge tx a (second args)))
+               (#x1F (tx-edit-data tx a (aref regs (second args)) (aref regs (third args)) bit))
+               (#x20 (tx-copy-slice tx a (aref regs (second args)) (aref regs (third args)) bit))
+               (#x23 (tx-move tx a bit (aref regs 0))))))
       (unless (eq result :staged)
         (return result)))))

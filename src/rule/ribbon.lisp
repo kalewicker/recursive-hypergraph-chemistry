@@ -8,26 +8,49 @@
           (aref (entity-table-rows table) id) (funcall constructor ref))
     ref))
 
+(defun make-empty-ribbon-scope ()
+  (make-root-scope (make-entity-table +patch-cap+)
+                   (make-entity-table (1- +patch-cap+))
+                   (make-array (* +primitive-ports+ +patch-cap+) :initial-element nil)))
+
+(defun token-byte (row)
+  (logior (ash (vertex-state row) 6) (vertex-role row)))
+
+(defun token-vertex (handle byte)
+  (make-vertex handle 0 (ldb (byte 1 6) byte) (logand byte #x3F)))
+
+(defun ribbon-port (scope ref slot)
+  (aref (scope-ports scope) (port-index ref slot)))
+
+(defun (setf ribbon-port) (edge scope ref slot)
+  (setf (aref (scope-ports scope) (port-index ref slot)) edge))
+
+(defun ribbon-edge (scope from)
+  (let ((ref (ribbon-port scope from 1)))
+    (when ref (row-at (scope-edges scope) (handle-id ref)))))
+
+(defun ribbon-next (scope from)
+  (let ((edge (ribbon-edge scope from)))
+    (when edge (endpoint-vertex (second (hedge-endpoints edge))))))
+
+(defun ribbon-link (ref from to)
+  (make-hedge ref 0 (list (make-endpoint from 1) (make-endpoint to 0))))
+
+(defun connect-ribbon-link (scope from to)
+  (let ((ref (insert-row (scope-edges scope) :edge
+              (lambda (handle) (ribbon-link handle from to)))))
+    (setf (ribbon-port scope from 1) ref
+          (ribbon-port scope to 0) ref)))
+
 (defun make-ribbon-scope (bytes)
-  (let* ((length (length bytes))
-         (vertices (make-entity-table length))
-         (edges (make-entity-table (1- length)))
-         (ports (make-array (* +primitive-ports+ length) :initial-element nil))
+  (let* ((scope (make-empty-ribbon-scope))
          (previous nil))
     (loop for byte across bytes
-          for ref = (insert-row vertices :vertex
-                     (lambda (handle)
-                       (make-vertex handle 0 (ldb (byte 1 6) byte) (logand byte #x3F))))
-          do (when previous
-               (let ((edge
-                       (insert-row edges :edge
-                         (lambda (handle)
-                           (make-hedge handle 0 (list (make-endpoint previous 1)
-                                                      (make-endpoint ref 0)))))))
-                 (setf (aref ports (port-index previous 1)) edge
-                       (aref ports (port-index ref 0)) edge)))
+          for ref = (insert-row (scope-vertices scope) :vertex
+                     (lambda (handle) (token-vertex handle byte)))
+          do (when previous (connect-ribbon-link scope previous ref))
              (setf previous ref))
-    (make-root-scope vertices edges ports)))
+    scope))
 
 (defun build-ribbon-carrier (bytes code-port pool)
   (let* ((scope (make-ribbon-scope bytes))
@@ -38,14 +61,13 @@
                   pool)))
 
 (defun install-ribbon (world patch-id bytes &key (endowment 0) (code-port t))
-  "Install a fixed physical carrier during initialization. Return its exterior handle."
+  "Install a supplied physical carrier during initialization."
   (check-type endowment (integer 0))
   (check-type bytes (vector (unsigned-byte 8)))
   (unless (and (zerop (world-attempt-clock world))
                (not (and (world-scratch world) (tx-overlay-ticket (world-scratch world)))))
     (error "Fixed carriers can only be installed in a quiescent initializer."))
-  (unless (and (patch-valid-p world patch-id)
-               (<= 1 (length bytes) 64)
+  (unless (and (patch-valid-p world patch-id) (<= 1 (length bytes) +patch-cap+)
                (every (lambda (token) (< token 128)) bytes))
     (error "Invalid fixed ribbon or patch."))
   (let* ((patch (aref (world-patches world) patch-id))
@@ -64,55 +86,36 @@
       (setf (world-schedule world) nil)
       ref)))
 
-(defun walk-ribbon (carrier)
-  "Decode the physical P1-to-P0 chain into octets, or return NIL for a malformed chain."
+(defun ribbon-references (carrier port)
+  "Follow an intact chain from the selected binding."
   (let* ((scope (carrier-scope carrier))
-         (vertices (scope-vertices scope))
-         (edges (scope-edges scope))
-         (ports (scope-ports scope))
-         (binding (aref (carrier-bindings carrier) 0)))
-    (unless (and binding (member (binding-direction binding) '(:in :both)))
-      (return-from walk-ribbon nil))
-    (let* ((target (binding-target binding))
-           (head (endpoint-vertex target))
-           (size (table-live-count vertices))
-           (bytes (make-array size :element-type 'rhg.util:u8))
-           (seen (make-array size :element-type 'bit :initial-element 0)))
-      (unless (and (zerop (endpoint-port target)) (<= 1 size 64)
-                   (= size (length (entity-table-rows vertices)))
-                   (= (1- size) (table-live-count edges)))
-        (return-from walk-ribbon nil))
-      (loop with current = head
-            with previous = nil
-            for index below size
-            for id = (handle-id current)
-            for row = (row-at vertices id)
-            for edge = (aref ports (port-index current 1))
-            do (unless (and row (eq (vertex-handle row) current)
-                            (zerop (aref seen id))
-                            (eq previous (aref ports (port-index current 0)))
-                            (null (aref ports (port-index current 2)))
-                            (null (aref ports (port-index current 3))))
-                 (return-from walk-ribbon nil))
-               (setf (aref seen id) 1
-                     (aref bytes index) (logior (ash (vertex-state row) 6) (vertex-role row)))
-               (if (= index (1- size))
-                   (when edge (return-from walk-ribbon nil))
-                   (let* ((link (and edge (row-at edges (handle-id edge))))
-                          (ends (and link (hedge-endpoints link)))
-                          (next (find 0 ends :key #'endpoint-port))
-                          (out (find 1 ends :key #'endpoint-port)))
-                     (unless (and link (eq edge (hedge-handle link)) (= (length ends) 2)
-                                  next out (eq current (endpoint-vertex out)))
-                       (return-from walk-ribbon nil))
-                     (setf previous edge current (endpoint-vertex next)))))
-      bytes)))
+         (binding (aref (carrier-bindings carrier) port))
+         (size (table-live-count (scope-vertices scope))))
+    (when (and binding (= (1- size) (table-live-count (scope-edges scope))))
+      (let ((refs (loop repeat size
+                        for ref = (endpoint-vertex (binding-target binding)) then (ribbon-next scope ref)
+                        while ref collect ref)))
+        (when (and (= (length refs) size) (not (ribbon-next scope (car (last refs)))))
+          refs)))))
+
+(defun walk-ribbon (carrier &optional (port 0))
+  (let ((refs (ribbon-references carrier port))
+        (vertices (scope-vertices (carrier-scope carrier))))
+    (when refs
+      (map '(vector rhg.util:u8)
+           (lambda (ref) (token-byte (row-at vertices (handle-id ref))))
+           refs))))
 
 (defun ribbon-bytes (world ref)
-  "Read a fresh byte vector from a live carrier's physical chain."
+  "Read a fresh byte vector from a live carrier's intact physical chain."
   (let* ((row (vertex-at world ref))
          (carrier (and row (vertex-carrier row))))
-    (when carrier (walk-ribbon carrier))))
+    (when carrier (or (walk-ribbon carrier) (walk-ribbon carrier 1)))))
+
+(defun ribbon-version (world ref)
+  (let* ((row (vertex-at world ref))
+         (carrier (and row (vertex-carrier row))))
+    (when carrier (carrier-version carrier))))
 
 (defun executable-carrier-p (carrier)
   (and carrier (let ((exec (aref (carrier-bindings carrier) 0)))
@@ -122,43 +125,53 @@
   (let* ((scope (carrier-scope carrier))
          (vertices (scope-vertices scope))
          (edges (scope-edges scope))
-         (ports (scope-ports scope))
          (bindings (carrier-bindings carrier))
          (pool (carrier-pool carrier))
-         (count (length (entity-table-rows vertices))))
+         (count (table-live-count vertices))
+         (visited 0)
+         (bound-head nil))
     (validate-entity-table vertices :vertex #'vertex-handle)
     (validate-entity-table edges :edge #'hedge-handle)
-    ;; M2 admits the initial dense token sequence and any subset of its links.
     (assert (<= 1 count +patch-cap+))
-    (assert (= count (table-live-count vertices)))
-    (assert (= (1- count) (length (entity-table-rows edges))))
-    (assert (= (* +primitive-ports+ count) (length ports)))
     (assert (< (upkeep-record-misses carrier) 4))
-    (dotimes (index count)
-      (let* ((row (row-at vertices index))
-             (ref (vertex-handle row))
-             (incoming (and (plusp index) (row-at edges (1- index))))
-             (outgoing (and (< index (1- count)) (row-at edges index))))
-        (assert (and (not (vertex-carrier row)) (zerop (vertex-patch row))))
-        (assert (eq (and incoming (hedge-handle incoming)) (aref ports (port-index ref 0))))
-        (assert (eq (and outgoing (hedge-handle outgoing)) (aref ports (port-index ref 1))))
-        (assert (null (aref ports (port-index ref 2))))
-        (assert (null (aref ports (port-index ref 3))))
-        (when outgoing
-          (destructuring-bind (from to) (hedge-endpoints outgoing)
-            (assert (and (eq (endpoint-vertex from) ref) (= 1 (endpoint-port from))))
-            (assert (eq (endpoint-vertex to) (vertex-handle (row-at vertices (1+ index)))))
-            (assert (zerop (endpoint-port to)))
-            (assert (zerop (hedge-payer outgoing)))
-            (assert (< (upkeep-record-misses outgoing) 4))))))
-    (dotimes (out 2)
-      (let ((binding (aref bindings out)))
-        (when binding
-          (let ((target (binding-target binding)))
-            (assert (< (upkeep-record-misses binding) 4))
-            (assert (eq (binding-direction binding) (if (zerop out) :in :both)))
-            (assert (= (endpoint-port target) (* 2 out)))
-            (assert (eq (endpoint-vertex target) (vertex-handle (row-at vertices 0))))))))
+    (loop for edge across (entity-table-rows edges)
+          when edge
+            do (destructuring-bind (from to) (hedge-endpoints edge)
+                 (assert (= 1 (endpoint-port from)))
+                 (assert (zerop (endpoint-port to)))
+                 (dolist (end (list from to))
+                   (let* ((ref (endpoint-vertex end))
+                          (row (row-at vertices (handle-id ref))))
+                     (assert (and row (eq ref (vertex-handle row))))
+                     (assert (eq (hedge-handle edge) (ribbon-port scope ref (endpoint-port end))))))
+                 (assert (zerop (hedge-payer edge)))
+                 (assert (< (upkeep-record-misses edge) 4))))
+    (loop for ref across (scope-ports scope) for index from 0
+          when ref
+            do (multiple-value-bind (id port) (floor index +primitive-ports+)
+                 (let ((row (row-at vertices id)) (edge (row-at edges (handle-id ref))))
+                   (assert (and row edge (eq ref (hedge-handle edge)) (< port 2)))
+                   (let ((end (nth (- 1 port) (hedge-endpoints edge))))
+                     (assert (eq (vertex-handle row) (endpoint-vertex end)))))))
+    (loop for row across (entity-table-rows vertices)
+          when row
+            do (assert (and (not (vertex-carrier row)) (zerop (vertex-patch row))))
+               (let ((ref (vertex-handle row)))
+                 (unless (ribbon-port scope ref 0)
+                   (loop for next = ref then (ribbon-next scope next)
+                         while next do (incf visited)))))
+    (assert (= visited count))
+    (loop for binding across bindings for out from 0
+          when binding
+            do (let* ((target (binding-target binding))
+                      (ref (endpoint-vertex target))
+                      (row (row-at vertices (handle-id ref))))
+                 (assert (and row (eq ref (vertex-handle row)) (null (ribbon-port scope ref 0))))
+                 (assert (or (null bound-head) (eq ref bound-head)))
+                 (setf bound-head ref)
+                 (assert (< (upkeep-record-misses binding) 4))
+                 (assert (member (binding-direction binding) (if (zerop out) '(:in :both) '(:in :out :both))))
+                 (assert (= (endpoint-port target) (* 2 out)))))
     (assert (every (lambda (quantity) (typep quantity '(integer 0)))
                    (list (patch-matter pool) (patch-active pool) (patch-spent pool))))
     (assert (zerop (patch-children pool)))

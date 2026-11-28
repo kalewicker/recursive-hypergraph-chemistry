@@ -4,15 +4,8 @@
   anchors candidates carriers)
 
 (defun neighborhood (world patch)
-  (let ((width (world-width world))
-        (height (world-height world)))
-    (multiple-value-bind (y x) (floor patch width)
-      (remove-duplicates
-       (list patch
-             (+ (* y width) (mod (1+ x) width))
-             (+ (* y width) (mod (1- x) width))
-             (+ (* (mod (1+ y) height) width) x)
-             (+ (* (mod (1- y) height) width) x))))))
+  (remove-duplicates (cons patch (mapcar (lambda (direction) (cardinal-neighbor world patch direction))
+                                        '(1 3 2 0)))))
 
 (defun rebuild-schedule (world)
   (let* ((size (length (world-patches world)))
@@ -55,17 +48,17 @@
               collect (cons event count))
         #'string< :key #'car))
 
-(defun fixed-attempt (world payer self anchor candidates)
+(defun ribbon-attempt (world payer self anchor candidates)
   (multiple-value-bind (tx status) (begin-tx world payer)
-    (unless tx (return-from fixed-attempt status))
+    (unless tx (return-from ribbon-attempt status))
     (unwind-protect
-         (let ((program (fixed-program (vertex-carrier (vertex-at world self)))))
-           (unless program (return-from fixed-attempt :invalid-carrier))
+         (let ((program (cached-ribbon-program (vertex-carrier (vertex-at world self)))))
+           (unless program (return-from ribbon-attempt :invalid-carrier))
            (multiple-value-bind (matches outcome)
                (collect-matches world payer program self anchor candidates)
-             (unless matches (return-from fixed-attempt outcome))
+             (unless matches (return-from ribbon-attempt outcome))
              (let ((regs (nth (rhg.util:rng-below (world-prng world) (length matches)) matches)))
-               (execute-fixed-program tx program regs)
+               (execute-ribbon-program tx program regs)
                (commit-tx tx))))
       (abort-tx tx))))
 
@@ -79,7 +72,7 @@
                (payer (vertex-patch (vertex-at world anchor)))
                (carriers (aref (schedule-carriers schedule) payer))
                (self (aref carriers (rhg.util:rng-below rng (length carriers)))))
-          (values (fixed-attempt world payer self anchor (aref (schedule-candidates schedule) payer))
+          (values (ribbon-attempt world payer self anchor (aref (schedule-candidates schedule) payer))
                   anchor self)))))
 
 (defun step-world (world)

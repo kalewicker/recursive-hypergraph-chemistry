@@ -56,15 +56,6 @@
     (remove-if-not (lambda (item) (= +upkeep-grace+ (upkeep-record-misses (upkeep-due-object item))))
                    (if overdue-p items nil))))
 
-(defun erase-stored-row (table ref)
-  (setf (aref (entity-table-rows table) (handle-id ref)) nil)
-  (vector-push (handle-id ref) (entity-table-free table)))
-
-(defun detach-edge (scope edge)
-  (dolist (end (hedge-endpoints edge))
-    (setf (aref (scope-ports scope) (port-index (endpoint-vertex end) (endpoint-port end))) nil))
-  (erase-stored-row (scope-edges scope) (hedge-handle edge)))
-
 (defun dissolve-edge (scope edge pool)
   (detach-edge scope edge)
   (incf (patch-matter pool)))
@@ -83,6 +74,7 @@
       (setf (aref bindings slot) nil
             (carrier-program carrier) :unread
             (world-schedule world) nil)
+      (incf (carrier-version carrier))
       (incf (patch-matter (carrier-pool carrier)))
       (bump-maintenance world :bindings-lost))))
 
@@ -93,10 +85,12 @@
          (index (vertex-patch row))
          (parent (aref (world-patches world) index))
          (vertices (entity-table-rows (scope-vertices scope)))
-         (remap (make-array (length vertices))))
+         (remap (make-array (length vertices)))
+         (released (table-live-count (scope-vertices scope))))
     (dotimes (slot (length (carrier-bindings carrier)))
       (dissolve-binding world row slot))
     (loop for atom across vertices for id from 0
+          when atom
           do (setf (aref remap id)
                    (insert-row (world-vertices world) :vertex
                      (lambda (ref) (make-vertex ref index (vertex-state atom) (vertex-role atom))))))
@@ -116,7 +110,7 @@
     (incf (patch-matter parent) (1+ (patch-matter inner)))
     (incf (patch-active parent) (patch-active inner))
     (incf (patch-spent parent) (patch-spent inner))
-    (incf (patch-children parent) (1- (length vertices)))
+    (incf (patch-children parent) (1- released))
     (let ((peak (position :peak-patch-overflow *maintenance-keys*)))
       (setf (aref (world-maintenance-counts world) peak)
             (max (aref (world-maintenance-counts world) peak) (- (patch-children parent) +patch-cap+))))
@@ -138,6 +132,7 @@
                      (:link (let ((carrier (vertex-carrier owner)))
                               (dissolve-edge (carrier-scope carrier) object (carrier-pool carrier))
                               (setf (carrier-program carrier) :unread)
+                              (incf (carrier-version carrier))
                               (bump-maintenance world :ribbon-links-lost)))
                      (:binding (dissolve-binding world owner (upkeep-due-port item)))
                      (:shell (dissolve-carrier world owner))))))))

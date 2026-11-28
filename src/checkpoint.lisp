@@ -9,20 +9,28 @@
   (list (patch-matter patch) (patch-active patch) (patch-spent patch)
         (patch-children patch) (patch-source-rate patch)))
 
+(defun snapshot-edge (row)
+  (list (hedge-payer row)
+        (loop for end in (hedge-endpoints row)
+              collect (list (handle-id (endpoint-vertex end)) (endpoint-port end)))
+        (upkeep-record-misses row)))
+
 (defun snapshot-carrier (carrier)
-  (let* ((scope (carrier-scope carrier))
-         (links (scope-edges scope)))
-    (list (map 'list (lambda (row) (logior (ash (vertex-state row) 6) (vertex-role row)))
-               (entity-table-rows (scope-vertices scope)))
-          (map 'list (lambda (link) (when link (upkeep-record-misses link))) (entity-table-rows links))
-          (coerce (entity-table-free links) 'list)
-          (map 'list (lambda (binding) (when binding (upkeep-record-misses binding)))
+  (let ((scope (carrier-scope carrier)))
+    (list (snapshot-table (scope-vertices scope) #'token-byte)
+          (snapshot-table (scope-edges scope) #'snapshot-edge)
+          (map 'list (lambda (binding)
+                       (when binding
+                         (let ((target (binding-target binding)))
+                           (list (handle-id (endpoint-vertex target)) (endpoint-port target)
+                                 (binding-direction binding) (upkeep-record-misses binding)))))
                (carrier-bindings carrier))
           (upkeep-record-misses carrier)
+          (carrier-version carrier)
           (snapshot-patch (carrier-pool carrier)))))
 
 (defun snapshot-world (world)
-  (list :rhg-fixed-2 (world-width world) (world-height world)
+  (list :rhg-ribbon-3 (world-width world) (world-height world)
         (ledger-matter (world-ledger world)) (ledger-tokens (world-ledger world))
         (world-prng-state world) (world-attempt-clock world) (world-fast-epoch world)
         (world-outcomes world) (map 'list #'snapshot-patch (world-patches world))
@@ -32,13 +40,7 @@
            (let ((carrier (vertex-carrier row)))
              (list (vertex-patch row) (vertex-state row) (vertex-role row)
                    (when carrier (snapshot-carrier carrier))))))
-        (snapshot-table
-         (world-edges world)
-         (lambda (row)
-           (list (hedge-payer row)
-                 (loop for end in (hedge-endpoints row)
-                       collect (list (handle-id (endpoint-vertex end)) (endpoint-port end)))
-                 (upkeep-record-misses row))))
+        (snapshot-table (world-edges world) #'snapshot-edge)
         (world-upkeep-enabled-p world)
         (coerce (world-maintenance-counts world) 'list)))
 
@@ -48,7 +50,7 @@
     (rhg.util:fnv1a-64-bytes bytes)))
 
 (defun checkpoint-world (world pathname)
-  "Write a versioned, atomic checkpoint of a quiescent fixed-rule world."
+  "Write a versioned, atomic checkpoint of a quiescent world."
   (when (and (world-scratch world) (tx-overlay-ticket (world-scratch world)))
     (error "Cannot checkpoint an open transaction."))
   (validate-world world)
@@ -90,12 +92,12 @@
                  (assert (plusp generation))
                  (setf (aref stored id) (funcall build-row (make-handle id generation kind) row)))))))
 
-(defun restore-ribbon-carrier (form legacy)
+(defun restore-legacy-carrier (form version)
   (flet ((build (bytes code-port pool)
            (assert (and (<= 1 (length bytes) +patch-cap+)
                         (every (lambda (byte) (typep byte '(unsigned-byte 7))) bytes)))
            (build-ribbon-carrier (apply #'token-vector bytes) code-port (restore-patch pool))))
-    (if legacy
+    (if (eq version :rhg-fixed-1)
         (destructuring-bind (bytes code-port pool) form
           (check-type code-port boolean)
           (build bytes code-port pool))
@@ -106,7 +108,7 @@
                  (scope (carrier-scope carrier))
                  (table (scope-edges scope)))
             (setf (upkeep-record-misses carrier) shell-misses)
-            (assert (= (length links) (length (entity-table-rows table))))
+            (assert (= (length links) (1- (length bytes))))
             (assert (equal (sort (copy-list free) #'<)
                            (loop for misses in links for id from 0 unless misses collect id)))
             (dolist (id free)
@@ -123,13 +125,63 @@
                          (setf (aref (carrier-bindings carrier) slot) nil)))
             carrier)))))
 
+(defun restore-edge-table (scope form payer-valid-p &optional legacy)
+  (restore-table
+   (scope-edges scope) form :edge
+   (lambda (ref row)
+     (destructuring-bind (payer pairs &optional (misses 0 supplied-p)) row
+       (assert (eq supplied-p (not legacy)))
+       (check-type misses (integer 0 3))
+       (assert (funcall payer-valid-p payer))
+       (assert (<= 2 (length pairs) 3))
+       (let* ((ends (loop for (id slot) in pairs
+                          for vertex = (row-at (scope-vertices scope) id)
+                          collect (progn
+                                    (assert (and vertex (vertex-port-p vertex slot)))
+                                    (let ((vertex-ref (vertex-handle vertex)))
+                                      (assert (null (ribbon-port scope vertex-ref slot)))
+                                      (setf (ribbon-port scope vertex-ref slot) ref)
+                                      (make-endpoint vertex-ref slot)))))
+              (edge (make-hedge ref payer ends)))
+         (setf (upkeep-record-misses edge) misses)
+         edge)))))
+
+(defun restore-ribbon-carrier (form version)
+  (unless (eq version :rhg-ribbon-3)
+    (return-from restore-ribbon-carrier (restore-legacy-carrier form version)))
+  (destructuring-bind (tokens links bindings misses revision pool) form
+    (assert (= (length bindings) 2))
+    (check-type misses (integer 0 3))
+    (check-type revision (integer 0))
+    (let* ((scope (make-empty-ribbon-scope))
+           (vertices (scope-vertices scope))
+           (carrier (make-carrier scope (make-array 2 :initial-element nil) (restore-patch pool))))
+      (restore-table vertices tokens :vertex
+                     (lambda (ref token)
+                       (check-type token (unsigned-byte 7))
+                       (token-vertex ref token)))
+      (restore-edge-table scope links (lambda (payer) (eql payer 0)))
+      (loop for description in bindings for slot from 0
+            when description
+              do (destructuring-bind (target port direction streak) description
+                   (assert (= port (* 2 slot)))
+                   (assert (member direction (if (zerop slot) '(:in :both) '(:in :out :both))))
+                   (check-type streak (integer 0 3))
+                   (let* ((row (row-at vertices target))
+                          (binding (make-binding (make-endpoint (vertex-handle row) port) direction)))
+                     (setf (upkeep-record-misses binding) streak
+                           (aref (carrier-bindings carrier) slot) binding))))
+      (setf (upkeep-record-misses carrier) misses
+            (carrier-version carrier) revision)
+      carrier)))
+
 (defun restore-snapshot (form)
   (destructuring-bind (version width height matter tokens seed attempt epoch outcomes patches vertices edges
                         &optional (upkeep nil upkeep-supplied-p) (maintenance nil counts-supplied-p))
       form
     (let ((legacy (eq version :rhg-fixed-1)))
       (unless (or (and legacy (not upkeep-supplied-p))
-                  (and (eq version :rhg-fixed-2) upkeep-supplied-p counts-supplied-p))
+                  (and (member version '(:rhg-fixed-2 :rhg-ribbon-3)) upkeep-supplied-p counts-supplied-p))
         (error "Unsupported checkpoint version or shape."))
       (check-type attempt rhg.util:u64)
       (check-type epoch rhg.util:u64)
@@ -159,27 +211,8 @@
              (check-type state bit)
              (check-type role rhg.util:role-code)
              (make-vertex ref patch state role
-                          (when carrier (restore-ribbon-carrier carrier legacy))))))
-        (restore-table
-         (world-edges world) edges :edge
-         (lambda (ref row)
-           (destructuring-bind (payer pairs &optional (misses 0 supplied-p)) row
-             (assert (eq supplied-p (not legacy)))
-             (check-type misses (integer 0 3))
-             (assert (patch-valid-p world payer))
-             (assert (<= 2 (length pairs) 3))
-             (let ((ends (loop for (id slot) in pairs
-                               for vertex = (row-at (world-vertices world) id)
-                               collect (progn
-                                         (assert (and vertex (vertex-port-p vertex slot)))
-                                         (let* ((vertex-ref (vertex-handle vertex))
-                                                (index (port-index vertex-ref slot)))
-                                           (assert (null (aref (world-ports world) index)))
-                                           (setf (aref (world-ports world) index) ref)
-                                           (make-endpoint vertex-ref slot))))))
-               (let ((edge (make-hedge ref payer ends)))
-                 (setf (upkeep-record-misses edge) misses)
-                 edge)))))
+                          (when carrier (restore-ribbon-carrier carrier version))))))
+        (restore-edge-table (world-root world) edges (lambda (payer) (patch-valid-p world payer)) legacy)
         (validate-world world)
         world))))
 

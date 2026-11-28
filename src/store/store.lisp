@@ -3,13 +3,13 @@
   (:export #:make-world #:make-flat-world #:step-world #:run-world
            #:world-attempt-clock #:world-prng-state #:validate-world
            #:handle-id #:handle-generation #:atom-state #:port-edge
-           #:patch-balances #:inventory #:install-ribbon #:ribbon-bytes
+           #:patch-balances #:inventory #:install-ribbon #:ribbon-bytes #:ribbon-version
            #:world-outcomes #:active-anchor-count #:physical-inventory
            #:world-fast-epoch #:world-upkeep-epoch #:world-maintenance
            #:world-upkeep-enabled-p #:checkpoint-world #:restore-world
            #:begin-tx #:commit-tx #:abort-tx #:transact
            #:tx-flip #:tx-set-bit #:tx-new-atom #:tx-delete-atom
-           #:tx-add-edge #:tx-delete-edge))
+           #:tx-add-edge #:tx-delete-edge #:tx-edit-data #:tx-copy-slice #:tx-set-role #:tx-move))
 
 (in-package #:rhg.engine)
 
@@ -67,6 +67,7 @@
 
 (defstruct (carrier (:include upkeep-record) (:constructor make-carrier (scope bindings pool)))
   scope bindings pool
+  (version 0 :type (integer 0))
   ;; Cached strict decode. Maintenance invalidates it when incidence changes.
   (program :unread))
 
@@ -141,6 +142,15 @@
               (dy (abs (- ay by))))
           (<= (+ (min dx (- width dx)) (min dy (- height dy))) 1))))))
 
+(defun cardinal-neighbor (world patch direction)
+  (let ((width (world-width world)) (height (world-height world)))
+    (multiple-value-bind (y x) (floor patch width)
+      (ecase direction
+        (0 (+ (* (mod (1- y) height) width) x))
+        (1 (+ (* y width) (mod (1+ x) width)))
+        (2 (+ (* (mod (1+ y) height) width) x))
+        (3 (+ (* y width) (mod (1- x) width)))))))
+
 (defun row-at (table id)
   (aref (entity-table-rows table) id))
 
@@ -196,3 +206,12 @@
 (defun inventory (world)
   "Return live root vertex and edge counts."
   (values (table-live-count (world-vertices world)) (table-live-count (world-edges world))))
+
+(defun erase-stored-row (table ref)
+  (setf (aref (entity-table-rows table) (handle-id ref)) nil)
+  (vector-push (handle-id ref) (entity-table-free table)))
+
+(defun detach-edge (scope edge)
+  (dolist (end (hedge-endpoints edge))
+    (setf (aref (scope-ports scope) (port-index (endpoint-vertex end) (endpoint-port end))) nil))
+  (erase-stored-row (scope-edges scope) (hedge-handle edge)))
