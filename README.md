@@ -57,3 +57,9 @@ M5 adds paid calls between physical ribbons in the same scope. The E03 smoke man
 sbcl --noinform --script scripts/rhg.lisp run --config configs/E03.sexp
 sbcl --noinform --script scripts/call-viability.lisp
 ```
+
+To advance a checkpoint in place, use `--save` with the same path. The previous valid checkpoint is kept beside it as `e01.sexp.previous`. The [M6 checkpoint report](docs/checkpoint-regression.md) records replay across E00–E05 and compatibility with versions 1–7.
+
+```sh
+sbcl --noinform --script scripts/rhg.lisp resume --checkpoint e01.sexp --until 16384 --save e01.sexp
+```

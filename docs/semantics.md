@@ -125,3 +125,11 @@ The decoder compiles actions into a flat byte vector. The cache keys on the phys
 `world-call-metrics` reports committed calls, peak frames, matcher checks, and VM instructions. Logical work includes rejected attempts. Version-7 checkpoints preserve these counters and the call and cache settings. Restore rebuilds derived bytecode as needed. Versions 1–6 load with calls disabled and the cache enabled.
 
 F12 compares two calls with their literal expansion. Both perform the same atom edits, with total fees of 6 U for calls and 4 U for expansion. F13 checks recursion limits and shared budgets. The [E03 engineering report](call-viability.md) records the bounded panel with authored rules.
+
+## M6 checkpoint validation and recovery
+
+The writer still emits version 7. The reader checks literal S-expression framing, the FNV-1a-64 checksum, version-specific metadata, declared capacities, and event identities before returning a rebuilt world. Restore also audits graph incidence and both ledgers.
+
+`checkpoint-world` stages the new file beside the destination and publishes it by atomic rename. When replacing a valid checkpoint, it publishes a canonical copy of the replaced state at `<pathname>.previous` before installing the new file. If the file being replaced fails validation, the existing previous file stays available. With one writer per path, an interruption between the two atomic renames can leave both files containing the same complete state.
+
+`resume --checkpoint FILE --until ATTEMPTS --save OUTPUT` writes the resumed state to an explicit destination. Restore reads the selected file. If the latest file fails validation, select its `.previous` sibling explicitly to recover. [Replay and compatibility results](checkpoint-regression.md)
