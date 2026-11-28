@@ -101,7 +101,9 @@
                                            parent-scope parent-owner by-row)))
                (record-ribbon-damage world row (if (zerop slot) :exec-binding-lost :code-binding-lost)
                                      (location-scope-path location by-row))
-               (setf (aref bindings slot) nil (world-schedule world) nil)
+               (setf (aref bindings slot) nil
+                     (aref (scope-mailboxes parent-scope) (port-index ref slot)) nil
+                     (world-schedule world) nil)
                (incf (patch-matter (carrier-pool carrier)))
                (bump-maintenance world :bindings-lost)
                (let ((outer-port (and parent-owner
@@ -149,14 +151,18 @@
         (dissolve-binding-at world location slot by-row))
       (grow-table-for-release outer-vertices released)
       (grow-table-for-release (scope-edges parent-scope) (table-live-count links))
-      (let ((size (* +primitive-ports+ (length (entity-table-rows outer-vertices)))))
+      (let ((size (* +port-slots+ (length (entity-table-rows outer-vertices)))))
         (unless (= size (length (scope-ports parent-scope)))
-          (setf (scope-ports parent-scope) (adjust-array (scope-ports parent-scope) size :initial-element nil))))
+          (setf (scope-ports parent-scope) (adjust-array (scope-ports parent-scope) size :initial-element nil)
+                (scope-mailboxes parent-scope) (adjust-array (scope-mailboxes parent-scope) size :initial-element nil))))
       (loop for child across (entity-table-rows vertices) for id from 0
             when child
               do (setf (aref remap id)
                        (insert-row outer-vertices :vertex
-                         (lambda (ref) (migrated-vertex child ref index)))))
+                         (lambda (ref) (migrated-vertex child ref index))))
+                 (replace (scope-mailboxes parent-scope) (scope-mailboxes scope)
+                          :start1 (* +port-slots+ (handle-id (aref remap id)))
+                          :start2 (* +port-slots+ id) :end2 (* +port-slots+ (1+ id))))
       (flet ((remap-ref (ref) (aref remap (handle-id ref))))
         (loop for link across (entity-table-rows links)
               when link do (attach-stored-edge parent-scope link index

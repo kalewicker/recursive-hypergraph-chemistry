@@ -20,6 +20,10 @@
     (list (vertex-patch row) (vertex-state row) (vertex-role row)
           (when carrier (snapshot-carrier carrier)))))
 
+(defun snapshot-mailboxes (scope)
+  (loop for value across (scope-mailboxes scope) for index from 0
+        when value collect (cons index value)))
+
 (defun snapshot-carrier (carrier)
   (let ((scope (carrier-scope carrier)))
     (list (snapshot-table (scope-vertices scope) #'snapshot-vertex)
@@ -32,10 +36,11 @@
                (carrier-bindings carrier))
           (upkeep-record-misses carrier)
           (carrier-version carrier)
-          (snapshot-patch (carrier-pool carrier)))))
+          (snapshot-patch (carrier-pool carrier))
+          (snapshot-mailboxes scope))))
 
 (defun snapshot-world (world)
-  (list :rhg-ribbon-5 (world-width world) (world-height world)
+  (list :rhg-ribbon-6 (world-width world) (world-height world)
         (ledger-matter (world-ledger world)) (ledger-tokens (world-ledger world))
         (world-prng-state world) (world-attempt-clock world) (world-fast-epoch world)
         (world-outcomes world) (map 'list #'snapshot-patch (world-patches world))
@@ -45,7 +50,9 @@
         (coerce (world-maintenance-counts world) 'list)
         (list (world-decoder-mode world) (world-editable-ribbons-p world)
               (world-ribbon-event-count world) (world-ribbon-events world)
-              (coerce (world-ribbon-origin-counts world) 'list) (world-hierarchy-p world))))
+              (coerce (world-ribbon-origin-counts world) 'list) (world-hierarchy-p world)
+              (world-interfaces-p world) (snapshot-mailboxes (world-root world))
+              (world-interior-contacts world) (world-scoped-attempts world))))
 
 (defun snapshot-checksum (form)
   (let* ((text (with-standard-io-syntax (write-to-string form :pretty nil :circle t)))
@@ -156,30 +163,38 @@
     (check-type role rhg.util:role-code)
     (make-vertex ref patch state role (when carrier (restore-ribbon-carrier carrier version)))))
 
+(defun restore-mailboxes (scope entries)
+  (let ((mailboxes (scope-mailboxes scope)))
+    (loop for (index . value) in entries
+          do (check-type index (integer 0))
+             (check-type value (integer 0 3))
+             (assert (null (aref mailboxes index)))
+             (setf (aref mailboxes index) value))))
+
 (defun restore-ribbon-carrier (form version)
-  (unless (member version '(:rhg-ribbon-3 :rhg-ribbon-4 :rhg-ribbon-5))
+  (unless (member version '(:rhg-ribbon-3 :rhg-ribbon-4 :rhg-ribbon-5 :rhg-ribbon-6))
     (return-from restore-ribbon-carrier (restore-legacy-carrier form version)))
-  (destructuring-bind (tokens links bindings misses revision pool) form
-    (assert (= (length bindings) 2))
+  (destructuring-bind (tokens links bindings misses revision pool &optional mailboxes) form
+    (assert (= (length bindings) (if (eq version :rhg-ribbon-6) +port-slots+ 2)))
     (check-type misses (integer 0 3))
     (check-type revision (integer 0))
     (let* ((vertex-capacity (length (third tokens)))
            (edge-capacity (length (third links)))
            (scope (make-root-scope (make-entity-table vertex-capacity)
                                    (make-entity-table edge-capacity)
-                                   (make-array (* +primitive-ports+ vertex-capacity) :initial-element nil)))
+                                   (make-array (* +port-slots+ vertex-capacity) :initial-element nil)))
            (vertices (scope-vertices scope))
-           (carrier (make-carrier scope (make-array 2 :initial-element nil) (restore-patch pool))))
+           (carrier (make-carrier scope (empty-bindings) (restore-patch pool))))
       (restore-table vertices tokens :vertex
                      (lambda (ref token)
-                       (if (eq version :rhg-ribbon-5)
+                       (if (member version '(:rhg-ribbon-5 :rhg-ribbon-6))
                            (restore-scoped-vertex ref token version (lambda (patch) (eql patch 0)))
                            (progn (check-type token (unsigned-byte 7)) (token-vertex ref token)))))
       (restore-edge-table scope links (lambda (payer) (eql payer 0)))
       (loop for description in bindings for slot from 0
             when description
               do (destructuring-bind (target port direction streak) description
-                   (check-type port (integer 0 3))
+                   (check-type port (integer 0 7))
                    (assert (member direction '(:in :out :both)))
                    (check-type streak (integer 0 3))
                    (let* ((row (row-at vertices target))
@@ -188,6 +203,7 @@
                            (aref (carrier-bindings carrier) slot) binding))))
       (setf (upkeep-record-misses carrier) misses
             (carrier-version carrier) revision)
+      (restore-mailboxes scope mailboxes)
       carrier)))
 
 (defun restore-snapshot (form)
@@ -196,24 +212,26 @@
                           (ribbon-state nil ribbon-state-supplied-p))
       form
     (let ((legacy (eq version :rhg-fixed-1))
-          (has-ribbon-state (not (null (member version '(:rhg-ribbon-4 :rhg-ribbon-5))))))
+          (has-ribbon-state (not (null (member version '(:rhg-ribbon-4 :rhg-ribbon-5 :rhg-ribbon-6))))))
       (unless (and (eq has-ribbon-state ribbon-state-supplied-p)
                    (or (and legacy (not upkeep-supplied-p))
-                       (and (member version '(:rhg-fixed-2 :rhg-ribbon-3 :rhg-ribbon-4 :rhg-ribbon-5))
+                       (and (member version '(:rhg-fixed-2 :rhg-ribbon-3 :rhg-ribbon-4 :rhg-ribbon-5 :rhg-ribbon-6))
                             upkeep-supplied-p counts-supplied-p)))
         (error "Unsupported checkpoint version or shape."))
       (check-type attempt rhg.util:u64)
       (check-type epoch rhg.util:u64)
       (assert (= epoch (floor attempt +fast-epoch-attempts+)))
-      (destructuring-bind (mode editable event-count events origin-counts &optional (hierarchy nil))
+      (destructuring-bind (mode editable event-count events origin-counts &optional hierarchy interfaces mailboxes (contacts 0) (scoped-attempts 0))
           (if has-ribbon-state ribbon-state '(:strict t 0 nil (0 0 0)))
         (check-type event-count (integer 0))
+        (check-type scoped-attempts rhg.util:u64)
+        (assert (<= scoped-attempts attempt))
         (assert (= (length events) (min event-count +ribbon-event-window+)))
         (assert (= (length origin-counts) (length *ribbon-event-origins*)))
         (assert (every (lambda (count) (typep count '(integer 0))) origin-counts))
         (assert (= event-count (reduce #'+ origin-counts)))
         (let ((world (make-flat-world :width width :height height :seed seed :upkeep upkeep
-                                      :decoder-mode mode :editable-ribbons editable :hierarchy hierarchy
+                                      :decoder-mode mode :editable-ribbons editable :hierarchy hierarchy :interfaces interfaces :interior-contacts contacts
                                       :reserves (list (list 0 matter tokens 0)))))
           (setf (world-ribbon-event-count world) (- event-count (length events)))
           (dolist (event events)
@@ -225,7 +243,8 @@
             (loop for value in maintenance for id from 0
                   do (check-type value (integer 0))
                      (setf (aref (world-maintenance-counts world) id) value)))
-          (setf (world-attempt-clock world) attempt (world-fast-epoch world) epoch)
+          (setf (world-attempt-clock world) attempt (world-fast-epoch world) epoch
+                (world-scoped-attempts world) scoped-attempts)
           (assert (= (length patches) (length (world-patches world))))
           (loop for patch in patches for id from 0
                 do (setf (aref (world-patches world) id) (restore-patch patch)))
@@ -240,6 +259,7 @@
            (lambda (ref row)
              (restore-scoped-vertex ref row version (lambda (patch) (patch-valid-p world patch)))))
           (restore-edge-table (world-root world) edges (lambda (payer) (patch-valid-p world payer)) legacy)
+          (restore-mailboxes (world-root world) mailboxes)
           (validate-world world)
           world)))))
 

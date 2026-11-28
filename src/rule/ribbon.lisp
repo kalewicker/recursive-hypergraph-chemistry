@@ -11,7 +11,7 @@
 (defun make-empty-ribbon-scope ()
   (make-root-scope (make-entity-table +patch-cap+)
                    (make-entity-table (1- +patch-cap+))
-                   (make-array (* +primitive-ports+ +patch-cap+) :initial-element nil)))
+                   (make-array (* +port-slots+ +patch-cap+) :initial-element nil)))
 
 (defun token-byte (row)
   (logior (ash (vertex-state row) 6) (vertex-role row)))
@@ -70,11 +70,11 @@
 
 (defun build-ribbon-carrier (bytes code-port pool)
   (let* ((scope (make-ribbon-scope bytes))
-         (head (vertex-handle (row-at (scope-vertices scope) 0))))
-    (make-carrier scope
-                  (vector (make-binding (make-endpoint head 0) :in)
-                          (and code-port (make-binding (make-endpoint head 2) :both)))
-                  pool)))
+         (head (vertex-handle (row-at (scope-vertices scope) 0)))
+         (bindings (empty-bindings)))
+    (setf (aref bindings 0) (make-binding (make-endpoint head 0) :in)
+          (aref bindings 1) (and code-port (make-binding (make-endpoint head 2) :both)))
+    (make-carrier scope bindings pool)))
 
 (defun install-ribbon (world patch-id bytes &key (endowment 0) (code-port t))
   "Install a supplied physical carrier during initialization."

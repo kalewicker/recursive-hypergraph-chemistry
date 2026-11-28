@@ -29,7 +29,7 @@ sbcl --noinform --script scripts/rhg.lisp resume --checkpoint e01.sexp --until 1
 
 E01 reports attempt outcomes and physical inventory in the order atoms, edges, shells, and bindings. The smoke profile runs for two fast epochs. The longer [fixed-rule viability check](docs/fixed-viability.md) exercises upkeep across four seeds and three controls.
 
-The M3 fixtures exercise self-modification, splicing, decoder behavior, and the provenance of committed edits. The E02 engineering profile supplies all nine B1 seeds. Six are executable with the current operations, while S4–S6 await M4 mechanics. The [ribbon viability report](docs/ribbon-viability.md) has the F23 and T1 results and describes the remaining work for the causal E02 comparison.
+The M3 fixtures exercise self-modification, splicing, decoder behavior, and the provenance of committed edits. The E02 engineering profile supplies all nine B1 seeds. In the E02 profile, six are executable and the three hierarchy/interface seeds remain inert. The [ribbon viability report](docs/ribbon-viability.md) has the F23 and T1 results and describes the remaining work for the causal E02 comparison.
 
 ```sh
 sbcl --noinform --script scripts/rhg.lisp run --config configs/E02.sexp
@@ -41,4 +41,10 @@ The M4 containment slice adds paid wrapping and release, including redirection o
 
 ```sh
 sbcl --noinform --script scripts/rhg.lisp run --config configs/E04.sexp
+```
+
+E05 enables paid bindings, one-hop signals, resource transfers, and local scheduling inside active child scopes.
+
+```sh
+sbcl --noinform --script scripts/rhg.lisp run --config configs/E05.sexp
 ```

@@ -7,17 +7,18 @@
            #:world-outcomes #:active-anchor-count #:physical-inventory
            #:world-fast-epoch #:world-upkeep-epoch #:world-maintenance
            #:world-upkeep-enabled-p #:checkpoint-world #:restore-world
-           #:world-decoder-mode #:world-editable-ribbons-p #:world-hierarchy-p #:world-containment-depth #:world-ribbon-events #:world-ribbon-event-count
+           #:world-decoder-mode #:world-editable-ribbons-p #:world-hierarchy-p #:world-interfaces-p #:world-containment-depth #:world-scoped-attempts #:world-ribbon-events #:world-ribbon-event-count
            #:world-ribbon-origin-count
            #:begin-tx #:commit-tx #:abort-tx #:transact
            #:tx-flip #:tx-set-bit #:tx-new-atom #:tx-delete-atom
-           #:scope-children #:scope-port-edge #:scope-balances #:scope-binding
-           #:tx-encap2 #:tx-release
+           #:scope-children #:scope-port-edge #:scope-balances #:scope-binding #:scope-mailbox
+           #:tx-encap2 #:tx-release #:tx-bind #:tx-unbind #:tx-send #:tx-recv #:tx-transfer
            #:tx-add-edge #:tx-delete-edge #:tx-edit-data #:tx-copy-slice #:tx-set-role #:tx-move))
 
 (in-package #:rhg.engine)
 
 (defconstant +primitive-ports+ 4)
+(defconstant +port-slots+ 8)
 (defconstant +edit-limit+ 32)
 (defconstant +patch-cap+ 64)
 
@@ -35,7 +36,7 @@
 
 (defstruct (endpoint (:constructor make-endpoint (vertex port)))
   (vertex nil :type handle :read-only t)
-  (port 0 :type (integer 0 3) :read-only t))
+  (port 0 :type (integer 0 7) :read-only t))
 
 (defstruct upkeep-record
   (misses 0 :type (integer 0 4)))
@@ -63,18 +64,23 @@
                         (make-array capacity :initial-element 0)
                         free)))
 
-(defstruct (scope (:constructor make-root-scope (vertices edges ports)))
-  vertices edges ports)
+(defstruct (scope (:constructor make-root-scope
+                       (vertices edges ports
+                        &optional (mailboxes (make-array (length ports) :initial-element nil)))))
+  vertices edges ports mailboxes)
 
 (defstruct (binding (:include upkeep-record) (:constructor make-binding (target direction)))
   target direction)
+
+(defun empty-bindings ()
+  (make-array +port-slots+ :initial-element nil))
 
 (defstruct (carrier (:include upkeep-record) (:constructor make-carrier (scope bindings pool)))
   scope bindings pool
   (version 0 :type (integer 0))
   ;; Cached strict decode. Maintenance invalidates it when incidence changes.
   (program :unread)
-  program-mode program-hierarchy-p)
+  program-mode program-hierarchy-p program-interfaces-p)
 
 (defstruct (ledger (:constructor make-ledger (matter tokens)))
   (matter 0 :type (integer 0) :read-only t)
@@ -86,7 +92,7 @@
 (defconstant +ribbon-event-window+ 256)
 (defparameter *ribbon-event-origins* #(:endogenous :fixture :maintenance))
 
-(defstruct (world (:constructor %make-world (prng width height patches root ledger upkeep-enabled-p decoder-mode editable-ribbons-p hierarchy-p)))
+(defstruct (world (:constructor %make-world (prng width height patches root ledger upkeep-enabled-p decoder-mode editable-ribbons-p hierarchy-p interfaces-p interior-contacts)))
   (prng (rhg.util:make-prng 0) :type rhg.util:prng :read-only t)
   (attempt-clock 0 :type rhg.util:u64)
   (fast-epoch 0 :type rhg.util:u64)
@@ -95,6 +101,9 @@
   (decoder-mode :strict :type (member :strict :forgiving) :read-only t)
   (editable-ribbons-p t :type boolean :read-only t)
   (hierarchy-p nil :type boolean :read-only t)
+  (interfaces-p nil :type boolean :read-only t)
+  (interior-contacts 0 :type (integer 0 8) :read-only t)
+  (scoped-attempts 0 :type rhg.util:u64)
   (ribbon-event-count 0 :type (integer 0))
   (ribbon-origin-counts (make-array (length *ribbon-event-origins*) :initial-element 0))
   (ribbon-event-window (make-array +ribbon-event-window+ :initial-element nil))
@@ -102,7 +111,7 @@
   scratch schedule
   (outcome-counts (make-hash-table :test #'eq)))
 
-(defun make-flat-world (&key (width 16) (height 16) (seed 0) reserves (upkeep t) (decoder-mode :strict) (editable-ribbons t) hierarchy)
+(defun make-flat-world (&key (width 16) (height 16) (seed 0) reserves (upkeep t) (decoder-mode :strict) (editable-ribbons t) hierarchy interfaces (interior-contacts 0))
   "Create a root grid. Each reserve is (row-major patch-id matter active spent)."
   (check-type width (integer 1 256))
   (check-type height (integer 1 256))
@@ -111,6 +120,8 @@
   (check-type decoder-mode (member :strict :forgiving))
   (check-type editable-ribbons boolean)
   (check-type hierarchy boolean)
+  (check-type interfaces boolean)
+  (check-type interior-contacts (integer 0 8))
   (let ((patches (make-array (* width height)))
         (configured (make-hash-table))
         (matter 0)
@@ -134,9 +145,9 @@
     (let* ((capacity (+ matter +edit-limit+))
            (root (make-root-scope
                   (make-entity-table capacity) (make-entity-table capacity)
-                  (make-array (* +primitive-ports+ capacity) :initial-element nil))))
+                  (make-array (* +port-slots+ capacity) :initial-element nil))))
       (%make-world (rhg.util:make-prng seed) width height patches root
-                   (make-ledger matter tokens) upkeep decoder-mode editable-ribbons hierarchy))))
+                   (make-ledger matter tokens) upkeep decoder-mode editable-ribbons hierarchy interfaces interior-contacts))))
 
 (defun world-vertices (world)
   (scope-vertices (world-root world)))
@@ -207,7 +218,7 @@
       (values (patch-matter pool) (patch-active pool) (patch-spent pool)))))
 
 (defun scope-binding (world path port)
-  (check-type port (integer 0 1))
+  (check-type port (integer 0 7))
   (let ((owner (owner-at-path world path)))
     (unless owner (error "Bindings require a live shell path."))
     (let ((binding (aref (carrier-bindings (vertex-carrier owner)) port)))
@@ -219,14 +230,14 @@
   (aref (scope-ports scope) (port-index ref port)))
 
 (defun scope-port-edge (world path ref port)
-  (check-type port (integer 0 3))
+  (check-type port (integer 0 7))
   (let* ((scope (scope-at-path world path))
          (row (scope-vertex scope ref)))
     (when (and row (vertex-port-p row port))
       (scope-incidence scope ref port))))
 
 (defun port-index (vertex port)
-  (+ (* +primitive-ports+ (handle-id vertex)) port))
+  (+ (* +port-slots+ (handle-id vertex)) port))
 
 (defun atom-state (world ref)
   "Return the live atom's bit, or NIL for a stale reference."
@@ -234,9 +245,18 @@
     (when (and row (not (vertex-carrier row))) (vertex-state row))))
 
 (defun vertex-port-p (row port)
-  (and (typep port '(integer 0 3))
-       (or (null (vertex-carrier row))
-           (and (< port 2) (aref (carrier-bindings (vertex-carrier row)) port)))))
+  (and (typep port '(integer 0 7))
+       (let ((carrier (vertex-carrier row)))
+         (if carrier (aref (carrier-bindings carrier) port) (< port +primitive-ports+)))))
+
+(defun scope-mailbox (world path ref port)
+  "Read the bit in a live port's mailbox, or NIL when empty."
+  (check-type port (integer 0 7))
+  (let* ((scope (scope-at-path world path))
+         (row (scope-vertex scope ref)))
+    (when (and row (vertex-port-p row port))
+      (let ((value (aref (scope-mailboxes scope) (port-index ref port))))
+        (when value (logand value 1))))))
 
 (defun port-edge (world ref port)
   (scope-port-edge world nil ref port))

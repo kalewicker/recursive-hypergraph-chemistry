@@ -3,6 +3,22 @@
 (defstruct (schedule (:constructor make-schedule (anchors candidates carriers)))
   anchors candidates carriers)
 
+(defstruct (interior-anchor (:constructor interior-anchor (path scope ref residents)))
+  path scope ref residents)
+
+(defun interior-anchors (world)
+  (let ((paths (make-hash-table :test #'eq)))
+    (loop for (row parent parent-owner depth) in (child-scopes world)
+          for scope = (carrier-scope (vertex-carrier row))
+          for path = (append (gethash parent-owner paths) (list (vertex-handle row)))
+          do (setf (gethash row paths) path)
+          when (some (lambda (member) (and member (executable-carrier-p (vertex-carrier member))))
+                     (entity-table-rows (scope-vertices scope)))
+            append (let ((residents
+                            (loop for member across (entity-table-rows (scope-vertices scope))
+                                  when member collect (vertex-handle member))))
+                     (mapcar (lambda (ref) (interior-anchor path scope ref residents)) residents)))))
+
 (defun neighborhood (world patch)
   (remove-duplicates (cons patch (mapcar (lambda (direction) (cardinal-neighbor world patch direction))
                                         '(1 3 2 0)))))
@@ -27,11 +43,12 @@
           (setf (aref carriers index) (coerce (nearby executors neighbors) 'vector))
           (when (plusp (length (aref carriers index)))
             (setf (aref candidates index) (nearby residents neighbors))))))
-    (make-schedule (coerce (loop for row across rows
-                                 when (and row (plusp (length (aref carriers (vertex-patch row)))))
-                                   collect (vertex-handle row))
-                           'vector)
-                   candidates carriers)))
+    (let ((root-anchors (loop for row across rows
+                              when (and row (plusp (length (aref carriers (vertex-patch row)))))
+                                collect (vertex-handle row))))
+      (make-schedule (coerce (nconc root-anchors (when (world-interfaces-p world) (interior-anchors world)))
+                             'vector)
+                     candidates carriers))))
 
 (defun ensure-schedule (world)
   (or (world-schedule world)
@@ -48,20 +65,61 @@
               collect (cons event count))
         #'string< :key #'car))
 
-(defun ribbon-attempt (world payer self anchor candidates)
-  (multiple-value-bind (tx status) (begin-tx world payer :actor self :anchor anchor)
+(defun ribbon-attempt (world payer self anchor candidates &key scope-path)
+  (multiple-value-bind (tx status) (begin-tx world payer :actor self :anchor anchor :scope-path scope-path)
     (unless tx (return-from ribbon-attempt status))
     (unwind-protect
-         (let ((program (cached-ribbon-program (vertex-carrier (vertex-at world self))
-                                               (world-decoder-mode world) (world-hierarchy-p world))))
+         (let* ((overlay (active-overlay tx))
+                (scope (tx-overlay-scope overlay))
+                (owner (tx-overlay-owner overlay))
+                (carrier (vertex-carrier (scope-vertex scope self)))
+                (program (and (executable-carrier-p carrier)
+                              (cached-ribbon-program carrier
+                                                     (world-decoder-mode world) (world-hierarchy-p world)
+                                                     (world-interfaces-p world)))))
            (unless program (return-from ribbon-attempt :invalid-carrier))
            (multiple-value-bind (matches outcome)
-               (collect-matches world payer program self anchor candidates)
+               (collect-matches world payer program self anchor candidates :scope scope
+                                :pool (if owner (carrier-pool owner) (aref (world-patches world) payer)))
              (unless matches (return-from ribbon-attempt outcome))
              (let ((regs (nth (rhg.util:rng-below (world-prng world) (length matches)) matches)))
                (execute-ribbon-program tx program regs)
                (commit-tx tx))))
       (abort-tx tx))))
+
+(defun contact-neighbors (scope ref)
+  (loop for slot below +port-slots+
+        for edge = (scope-incidence scope ref slot)
+        when edge
+          append (mapcar #'endpoint-vertex (hedge-endpoints (row-at (scope-edges scope) (handle-id edge))))))
+
+(defun interior-contacts (world anchor)
+  (let* ((scope (interior-anchor-scope anchor))
+         (ref (interior-anchor-ref anchor))
+         (first-hop (remove-duplicates (contact-neighbors scope ref)))
+         (reachable (remove-duplicates
+                     (cons ref (append first-hop
+                                       (loop for neighbor in first-hop append (contact-neighbors scope neighbor))))))
+         (remaining (remove-if (lambda (member) (member member reachable)) (interior-anchor-residents anchor))))
+    (loop repeat (world-interior-contacts world)
+          while remaining
+          for picked = (nth (rhg.util:rng-below (world-prng world) (length remaining)) remaining)
+          do (push picked reachable)
+             (setf remaining (remove picked remaining)))
+    (sort reachable #'< :key #'handle-id)))
+
+(defun interior-attempt (world anchor)
+  (let* ((scope (interior-anchor-scope anchor))
+         (ref (interior-anchor-ref anchor))
+         (path (interior-anchor-path anchor))
+         (contacts (interior-contacts world anchor))
+         (executors (remove-if-not (lambda (member)
+                                    (executable-carrier-p (vertex-carrier (scope-vertex scope member))))
+                                  contacts)))
+    (if executors
+        (let ((self (nth (rhg.util:rng-below (world-prng world) (length executors)) executors)))
+          (values (ribbon-attempt world 0 self ref contacts :scope-path path) ref self path))
+        (values :no-carrier ref nil path))))
 
 (defun choose-attempt (world)
   (let* ((schedule (ensure-schedule world))
@@ -69,21 +127,24 @@
          (rng (world-prng world)))
     (if (zerop (length anchors))
         :empty-active-world
-        (let* ((anchor (aref anchors (rhg.util:rng-below rng (length anchors))))
-               (payer (vertex-patch (vertex-at world anchor)))
-               (carriers (aref (schedule-carriers schedule) payer))
-               (self (aref carriers (rhg.util:rng-below rng (length carriers)))))
-          (values (ribbon-attempt world payer self anchor (aref (schedule-candidates schedule) payer))
-                  anchor self)))))
+        (let ((anchor (aref anchors (rhg.util:rng-below rng (length anchors)))))
+          (if (interior-anchor-p anchor)
+              (interior-attempt world anchor)
+              (let* ((payer (vertex-patch (vertex-at world anchor)))
+                     (carriers (aref (schedule-carriers schedule) payer))
+                     (self (aref carriers (rhg.util:rng-below rng (length carriers)))))
+                (values (ribbon-attempt world payer self anchor (aref (schedule-candidates schedule) payer))
+                        anchor self)))))))
 
 (defun step-world (world)
-  "Advance one scheduler attempt. Additional values identify the anchor and carrier."
+  "Advance one attempt. Also return the anchor, carrier, and their enclosing path."
   (when (= (world-attempt-clock world) (1- (ash 1 64)))
     (error "Attempt clock is exhausted."))
   (when (and (world-scratch world) (tx-overlay-ticket (world-scratch world)))
     (error "Cannot step with an open transaction."))
   (incf (world-attempt-clock world))
-  (multiple-value-bind (result anchor self) (choose-attempt world)
+  (multiple-value-bind (result anchor self scope-path) (choose-attempt world)
+    (when scope-path (incf (world-scoped-attempts world)))
     (incf (gethash result (world-outcome-counts world) 0))
     (when (zerop (mod (world-attempt-clock world) +fast-epoch-attempts+))
       (incf (world-fast-epoch world))
@@ -91,7 +152,7 @@
       (when (and (world-upkeep-enabled-p world)
                  (zerop (mod (world-fast-epoch world) +fast-epochs-per-upkeep+)))
         (run-upkeep-epoch world)))
-    (values result anchor self)))
+    (values result anchor self (copy-list scope-path))))
 
 (defun run-world (world attempt-limit)
   "Advance until the world's absolute attempt clock reaches ATTEMPT-LIMIT."
@@ -139,12 +200,13 @@
     world))
 
 (defun make-e02-smoke-world (seed &key (b1 t) (upkeep t) (sources :heterogeneous)
-                                       (decoder-mode :strict) (editable-ribbons t) hierarchy)
+                                       (decoder-mode :strict) (editable-ribbons t) hierarchy interfaces (interior-contacts 0))
   (let* ((matter (loop for patch below 16
                        collect (if (member patch *smoke-seed-patches*) 256 48)))
          ;; Paid ordinary initialization uses 57 U at each patch.
          (world (make-flat-world :width 4 :height 4 :seed seed :upkeep upkeep
-                                 :decoder-mode decoder-mode :editable-ribbons editable-ribbons :hierarchy hierarchy
+                                 :decoder-mode decoder-mode :editable-ribbons editable-ribbons
+                                 :hierarchy hierarchy :interfaces interfaces :interior-contacts interior-contacts
                                  :reserves (loop for m in matter for patch from 0
                                                  collect (list patch m 185 327)))))
     (populate-ordinary-patches world seed 8)
@@ -168,4 +230,6 @@
            (apply #'make-e01-smoke-world seed :fixed-ribbons (eq :fixed-ribbons initialization)
                   :sources (rhg.config:config-sources config) options))
           (t (apply #'make-e02-smoke-world seed :b1 (eq :b1 initialization)
-                    :hierarchy (string= "E04" experiment) :sources (rhg.config:config-sources config) options)))))
+                    :hierarchy (not (null (member experiment '("E04" "E05") :test #'string=)))
+                    :interfaces (string= "E05" experiment)
+                    :interior-contacts (rhg.config:config-interior-contacts config) :sources (rhg.config:config-sources config) options)))))

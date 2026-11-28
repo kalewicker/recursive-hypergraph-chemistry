@@ -32,7 +32,7 @@
          (counts (unless owner (make-array (length (world-patches world)) :initial-element 0))))
     (validate-entity-table vertices :vertex #'vertex-handle)
     (validate-entity-table edges :edge #'hedge-handle)
-    (assert (= (* +primitive-ports+ (length (entity-table-rows vertices))) (length ports)))
+    (assert (= (* +port-slots+ (length (entity-table-rows vertices))) (length ports)))
     (loop for row across (entity-table-rows vertices)
           when row
             do (let ((patch (vertex-patch row)))
@@ -57,17 +57,23 @@
                               (assert (patches-local-p world (vertex-patch first) (vertex-patch other))))))))
     (loop for edge across ports for index from 0
           when edge
-            do (multiple-value-bind (id slot) (floor index +primitive-ports+)
+            do (multiple-value-bind (id slot) (floor index +port-slots+)
                  (let ((vertex (row-at vertices id)) (row (row-at edges (handle-id edge))))
                    (assert (and vertex row (eq edge (hedge-handle row))))
                    (assert (find-if (lambda (end)
                                       (and (eq (vertex-handle vertex) (endpoint-vertex end))
                                            (= slot (endpoint-port end))))
                                     (hedge-endpoints row))))))
+    (assert (= (length ports) (length (scope-mailboxes scope))))
+    (loop for entry across (scope-mailboxes scope) for index from 0
+          when entry
+            do (multiple-value-bind (id slot) (floor index +port-slots+)
+                 (let ((row (row-at vertices id)))
+                   (assert (and (typep entry '(integer 0 3)) row (vertex-port-p row slot))))))
     (if owner
         (let ((targets nil))
           (assert (< (upkeep-record-misses owner) 4))
-          (assert (= 2 (length (carrier-bindings owner))))
+          (assert (= +port-slots+ (length (carrier-bindings owner))))
           (loop for binding across (carrier-bindings owner)
                 when binding
                   do (let* ((end (binding-target binding))

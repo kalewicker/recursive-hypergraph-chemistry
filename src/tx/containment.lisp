@@ -3,8 +3,8 @@
 (defun make-ordinary-scope ()
   (let ((vertices (+ +patch-cap+ +edit-limit+)))
     (make-root-scope (make-entity-table vertices)
-                     (make-entity-table (+ (* 2 +patch-cap+) +edit-limit+))
-                     (make-array (* +primitive-ports+ vertices) :initial-element nil))))
+                     (make-entity-table (+ (* 4 +patch-cap+) +edit-limit+))
+                     (make-array (* +port-slots+ vertices) :initial-element nil))))
 
 (defun migrated-vertex (row ref patch)
   (make-vertex ref patch (vertex-state row) (vertex-role row) (vertex-carrier row)))
@@ -49,7 +49,7 @@
          (table (scope-edges (tx-overlay-scope overlay)))
          (handles (remove-duplicates
                    (loop for ref in refs append
-                         (loop for port below +primitive-ports+
+                         (loop for port below +port-slots+
                                for edge = (projected-port overlay ref port)
                                when edge collect edge)))))
     (mapcar (lambda (ref) (projected-row layer table (handle-id ref))) handles)))
@@ -118,9 +118,11 @@
                    (inside-b (insert-row (scope-vertices scope) :vertex
                                          (lambda (ref) (migrated-vertex b ref 0))))
                    (shell (reserve-handle layer vertices :vertex))
-                   (body (make-carrier scope
-                                       (vector (make-binding (make-endpoint inside-a port) :both) nil)
-                                       (make-patch :active energy :matter matter))))
+                   (bindings (empty-bindings))
+                   (body (make-carrier scope bindings (make-patch :active energy :matter matter))))
+              (setf (aref bindings 0) (make-binding (make-endpoint inside-a port) :both))
+              (stage-mailbox-migration overlay (tx-overlay-scope overlay) first scope inside-a)
+              (stage-mailbox-migration overlay (tx-overlay-scope overlay) second scope inside-b)
               (decf (patch-matter payer) (+ 2 matter))
               (decf (patch-active payer) energy)
               (debit-energy payer 7)
@@ -173,11 +175,13 @@
           (when (< (patch-active payer) fee) (reject-edit :no-energy))
           (let ((remap (make-array (length (entity-table-rows incoming))))
                 (exterior (projected-incident-edges overlay (list ref)))
-                (pool (carrier-pool body)))
+                (pool (projected-pool overlay (carrier-pool body))))
             (debit-energy payer fee)
             (loop for child across (entity-table-rows incoming) for id from 0
                   when child do (let ((new (reserve-handle vlayer vertices :vertex)))
                                   (setf (aref remap id) new)
+                                  (stage-mailbox-migration overlay scope (vertex-handle child)
+                                                           (tx-overlay-scope overlay) new)
                                   (stage-row overlay vlayer new (migrated-vertex child new index) 0)))
             (flet ((remap-ref (old) (aref remap (handle-id old))))
               (loop for link across (entity-table-rows links)

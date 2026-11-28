@@ -1,7 +1,7 @@
 (defpackage #:rhg.config
   (:use #:cl)
   (:export #:config-error #:read-config #:config-seed #:config-max-attempts #:config-experiment #:config-initialization #:config-upkeep-p #:config-sources
-           #:config-decoder-mode #:config-editable-ribbons-p))
+           #:config-decoder-mode #:config-editable-ribbons-p #:config-interior-contacts))
 
 (in-package #:rhg.config)
 
@@ -10,7 +10,7 @@
   (:report (lambda (condition stream)
              (princ (config-error-reason condition) stream))))
 
-(defstruct (config (:constructor %make-config (experiment seed max-attempts initialization upkeep-p sources decoder-mode editable-ribbons-p)))
+(defstruct (config (:constructor %make-config (experiment seed max-attempts initialization upkeep-p sources decoder-mode editable-ribbons-p interior-contacts)))
   (experiment "E00" :type string :read-only t)
   (seed 0 :type rhg.util:u64 :read-only t)
   (max-attempts 0 :type rhg.util:u64 :read-only t)
@@ -18,7 +18,8 @@
   (upkeep-p t :type boolean :read-only t)
   (sources :heterogeneous :read-only t)
   (decoder-mode :strict :read-only t)
-  (editable-ribbons-p t :type boolean :read-only t))
+  (editable-ribbons-p t :type boolean :read-only t)
+  (interior-contacts 0 :type (integer 0 8) :read-only t))
 
 (defparameter *field-types*
   '((:schema (eql 2))
@@ -32,10 +33,11 @@
     (:upkeep boolean)
     (:sources (member :heterogeneous :uniform))
     (:decoder-mode (member :strict :forgiving))
-    (:editable-ribbons boolean)))
+    (:editable-ribbons boolean)
+    (:interior-contacts (integer 0 8))))
 
 (defun experiment-p (value)
-  (member value '("E00" "E01" "E02" "E04") :test #'equal))
+  (member value '("E00" "E01" "E02" "E04" "E05") :test #'equal))
 
 (defun invalid-config (format-string &rest arguments)
   (error 'config-error :reason (apply #'format nil format-string arguments)))
@@ -58,7 +60,7 @@
                  (invalid-config "Invalid value for ~S in the current manifest schema." key))
                (setf (gethash key fields) value)))
     (dolist (field *field-types*)
-      (unless (or (member (first field) '(:upkeep :sources :decoder-mode :editable-ribbons))
+      (unless (or (member (first field) '(:upkeep :sources :decoder-mode :editable-ribbons :interior-contacts))
                   (nth-value 1 (gethash (first field) fields)))
         (invalid-config "Missing manifest field ~S." (first field))))
     (let* ((experiment (gethash :experiment fields))
@@ -72,7 +74,8 @@
         (invalid-config "Inventory and initialization do not match the ~A profile." experiment))
       (%make-config experiment (gethash :seed fields) (gethash :max-attempts fields)
                     initialization (gethash :upkeep fields t) (gethash :sources fields :heterogeneous)
-                    (gethash :decoder-mode fields :strict) (gethash :editable-ribbons fields t)))))
+                    (gethash :decoder-mode fields :strict) (gethash :editable-ribbons fields t)
+                    (gethash :interior-contacts fields 0)))))
 
 (defun read-config (pathname)
   "Read and validate one literal experiment manifest."

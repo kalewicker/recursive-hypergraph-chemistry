@@ -5,18 +5,19 @@
 
 (defstruct tx-layer
   (rows (make-hash-table))
-  (allocations (make-array (* 2 +edit-limit+) :fill-pointer 0 :initial-element nil)))
+  (allocations (make-array (* 4 +edit-limit+) :fill-pointer 0 :initial-element nil)))
 
 (defstruct tx-overlay
   ticket
   payer actor anchor ribbon-events
-  scope owner bindings path
+  scope owner owner-row parent-scope parent-owner bindings path
   failure
   (edits 0)
   (vertices (make-tx-layer))
   (edges (make-tx-layer))
   (ports (make-hash-table))
-  (patches (make-hash-table)))
+  (pools (make-hash-table :test #'eq))
+  (mailboxes (make-hash-table :test #'eq)))
 
 (defun clear-overlay (overlay)
   (dolist (layer (list (tx-overlay-vertices overlay) (tx-overlay-edges overlay)))
@@ -25,13 +26,17 @@
       (fill allocations nil)
       (setf (fill-pointer allocations) 0)))
   (clrhash (tx-overlay-ports overlay))
-  (clrhash (tx-overlay-patches overlay))
+  (clrhash (tx-overlay-pools overlay))
+  (clrhash (tx-overlay-mailboxes overlay))
   (setf (tx-overlay-ticket overlay) nil
         (tx-overlay-failure overlay) nil
         (tx-overlay-actor overlay) nil
         (tx-overlay-scope overlay) nil
         (tx-overlay-path overlay) nil
         (tx-overlay-owner overlay) nil
+        (tx-overlay-owner-row overlay) nil
+        (tx-overlay-parent-scope overlay) nil
+        (tx-overlay-parent-owner overlay) nil
         (tx-overlay-bindings overlay) nil
         (tx-overlay-anchor overlay) nil
         (tx-overlay-ribbon-events overlay) nil
@@ -61,8 +66,11 @@
                (debit-energy patch 1)
                (setf (tx-overlay-ticket overlay) ticket
                      (tx-overlay-scope overlay) scope
-                   (tx-overlay-path overlay) (mapcar #'ref-identity scope-path)
+                     (tx-overlay-path overlay) (mapcar #'ref-identity scope-path)
                      (tx-overlay-owner overlay) owner
+                     (tx-overlay-owner-row overlay) owner-row
+                     (tx-overlay-parent-scope overlay) (and owner (scope-at-path world (butlast scope-path)))
+                     (tx-overlay-parent-owner overlay) (and owner (owner-at-path world (butlast scope-path)))
                      (tx-overlay-payer overlay) payer
                      (tx-overlay-actor overlay) actor-identity
                      (tx-overlay-anchor overlay) anchor-identity)
@@ -127,12 +135,49 @@
 (defun stage-port (overlay ref slot edge)
   (setf (gethash (port-index ref slot) (tx-overlay-ports overlay)) edge))
 
+(defun projected-pool (overlay pool)
+  (or (gethash pool (tx-overlay-pools overlay))
+      (setf (gethash pool (tx-overlay-pools overlay)) (copy-patch pool))))
+
 (defun projected-patch (world overlay id)
-  (or (gethash id (tx-overlay-patches overlay))
-      (setf (gethash id (tx-overlay-patches overlay))
-            (copy-patch (if (tx-overlay-owner overlay)
-                            (carrier-pool (tx-overlay-owner overlay))
-                            (aref (world-patches world) id))))))
+  (projected-pool overlay (if (tx-overlay-owner overlay)
+                              (carrier-pool (tx-overlay-owner overlay))
+                              (aref (world-patches world) id))))
+
+(defun mailbox-updates (overlay scope)
+  (gethash (scope-mailboxes scope) (tx-overlay-mailboxes overlay)))
+
+(defun projected-mailbox (overlay scope ref port)
+  (let ((index (port-index ref port))
+        (updates (mailbox-updates overlay scope)))
+    (if updates
+        (multiple-value-bind (value staged-p) (gethash index updates)
+          (if staged-p value (aref (scope-mailboxes scope) index)))
+        (aref (scope-mailboxes scope) index))))
+
+(defun stage-mailbox (overlay scope ref port value)
+  (let* ((tables (tx-overlay-mailboxes overlay))
+         (updates (or (mailbox-updates overlay scope)
+                      (setf (gethash (scope-mailboxes scope) tables) (make-hash-table)))))
+    (setf (gethash (port-index ref port) updates) value)))
+
+(defun stage-mailbox-migration (overlay old-scope old new-scope new)
+  (dotimes (port +port-slots+)
+    (let ((value (projected-mailbox overlay old-scope old port)))
+      (when value
+        (stage-mailbox overlay new-scope new port value)))))
+
+(defun copy-projected-mailboxes (overlay scope)
+  (let ((copy (copy-seq (scope-mailboxes scope)))
+        (updates (mailbox-updates overlay scope)))
+    (when updates (maphash (lambda (index value) (setf (aref copy index) value)) updates))
+    copy))
+
+(defun publish-pool (pool staged)
+  (setf (patch-matter pool) (patch-matter staged)
+        (patch-active pool) (patch-active staged)
+        (patch-spent pool) (patch-spent staged)
+        (patch-children pool) (patch-children staged)))
 
 (defun reserve-handle (layer table kind)
   (let* ((free (entity-table-free table))
@@ -143,6 +188,11 @@
     ref))
 
 (defun stage-row (overlay layer ref row &optional (edits 1))
+  (when (and (null row) (eq (handle-kind ref) :vertex))
+    (let ((scope (tx-overlay-scope overlay)))
+      (dotimes (port +port-slots+)
+        (when (projected-mailbox overlay scope ref port)
+          (stage-mailbox overlay scope ref port nil)))))
   (setf (gethash (handle-id ref) (tx-layer-rows layer)) row)
   (incf (tx-overlay-edits overlay) edits)
   (values :staged ref))
@@ -315,11 +365,9 @@
     (let* ((vertices (tx-overlay-vertices overlay))
            (edges (tx-overlay-edges overlay))
            (ports (tx-overlay-ports overlay))
-           (patches (tx-overlay-patches overlay))
            (vertex-ids (sorted-keys (tx-layer-rows vertices)))
            (edge-ids (sorted-keys (tx-layer-rows edges)))
-           (port-ids (sorted-keys ports))
-           (patch-ids (sorted-keys patches)))
+           (port-ids (sorted-keys ports)))
       (when (or (plusp (length (tx-layer-allocations vertices)))
                 (some (lambda (id)
                         (let ((before (row-at (scope-vertices (tx-overlay-scope overlay)) id))
@@ -332,16 +380,19 @@
       (publish-layer edges (scope-edges (tx-overlay-scope overlay)) edge-ids)
       (dolist (id port-ids)
         (setf (aref (scope-ports (tx-overlay-scope overlay)) id) (gethash id ports)))
-      (if (tx-overlay-owner overlay)
-          (let ((owner (tx-overlay-owner overlay)))
-            (when patch-ids (setf (carrier-pool owner) (gethash 0 patches)))
-            (when (tx-overlay-bindings overlay)
-              (setf (carrier-bindings owner) (tx-overlay-bindings overlay)))
-            (when (or vertex-ids edge-ids port-ids (tx-overlay-bindings overlay))
-              (setf (carrier-program owner) :unread)
-              (incf (carrier-version owner))))
-          (dolist (id patch-ids)
-            (setf (aref (world-patches world) id) (gethash id patches)))))
+      (let ((owner (tx-overlay-owner overlay)))
+        (when owner
+          (when (tx-overlay-bindings overlay)
+            (setf (carrier-bindings owner) (tx-overlay-bindings overlay)
+                  (world-schedule world) nil))
+          (when (or vertex-ids edge-ids port-ids (tx-overlay-bindings overlay))
+            (setf (carrier-program owner) :unread)
+            (incf (carrier-version owner))))))
+    ;; Pool and mailbox writes have independent keys. Publication order cannot affect their values.
+    (maphash #'publish-pool (tx-overlay-pools overlay))
+    (maphash (lambda (mailboxes updates)
+               (maphash (lambda (index value) (setf (aref mailboxes index) value)) updates))
+             (tx-overlay-mailboxes overlay))
     (dolist (event (nreverse (tx-overlay-ribbon-events overlay)))
       (publish-ribbon-event world event))
     (clear-overlay overlay)

@@ -17,6 +17,7 @@
                (:file "src/rule/ribbon")
                (:file "src/rule/variation")
                (:file "src/tx/containment")
+               (:file "src/tx/interface")
                (:file "src/rule/execution")
                (:file "src/rule/catalog")
                (:file "src/physics/epochs")
@@ -32,7 +33,7 @@
   :depends-on ("rhg/cli")
   :serial t
   :components ((:file "tests/m0") (:file "tests/m1") (:file "tests/m2") (:file "tests/upkeep")
-               (:file "tests/variation") (:file "tests/decoder") (:file "tests/containment"))
+               (:file "tests/variation") (:file "tests/decoder") (:file "tests/containment") (:file "tests/interface"))
   :perform (test-op (operation component)
              (declare (ignore operation component))
              (uiop:symbol-call :rhg.tests :run-tests)
@@ -41,4 +42,5 @@
              (uiop:symbol-call :rhg.tests :run-upkeep-tests)
              (uiop:symbol-call :rhg.tests :run-variation-tests)
              (uiop:symbol-call :rhg.tests :run-decoder-tests)
-             (uiop:symbol-call :rhg.tests :run-containment-tests)))
+             (uiop:symbol-call :rhg.tests :run-containment-tests)
+             (uiop:symbol-call :rhg.tests :run-interface-tests)))
