@@ -46,6 +46,7 @@
             do (let ((endpoints (hedge-endpoints row)))
                  (assert (<= 2 (length endpoints) 3))
                  (assert (patch-valid-p world (hedge-payer row)))
+                 (assert (< (upkeep-record-misses row) 4))
                  (loop for (endpoint . others) on endpoints
                        for vertex = (endpoint-vertex endpoint)
                        for a = (vertex-at world vertex)
@@ -72,7 +73,6 @@
     (loop for patch across patches
           for count across counts
           do (assert (= count (patch-children patch)))
-             (assert (<= count +patch-cap+))
              (assert (every (lambda (amount) (typep amount '(integer 0)))
                             (list (patch-matter patch) (patch-active patch) (patch-spent patch))))
              (incf matter (patch-matter patch))

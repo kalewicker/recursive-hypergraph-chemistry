@@ -17,6 +17,7 @@
                (:file "src/rule/ribbon")
                (:file "src/rule/execution")
                (:file "src/physics/epochs")
+               (:file "src/physics/upkeep")
                (:file "src/world")
                (:file "src/checkpoint")))
 
@@ -27,9 +28,10 @@
 (asdf:defsystem "rhg/tests"
   :depends-on ("rhg/cli")
   :serial t
-  :components ((:file "tests/m0") (:file "tests/m1") (:file "tests/m2"))
+  :components ((:file "tests/m0") (:file "tests/m1") (:file "tests/m2") (:file "tests/upkeep"))
   :perform (test-op (operation component)
              (declare (ignore operation component))
              (uiop:symbol-call :rhg.tests :run-tests)
              (uiop:symbol-call :rhg.tests :run-m1-tests)
-             (uiop:symbol-call :rhg.tests :run-m2-tests)))
+             (uiop:symbol-call :rhg.tests :run-m2-tests)
+             (uiop:symbol-call :rhg.tests :run-upkeep-tests)))

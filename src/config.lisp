@@ -1,6 +1,6 @@
 (defpackage #:rhg.config
   (:use #:cl)
-  (:export #:config-error #:read-config #:config-seed #:config-max-attempts #:config-experiment))
+  (:export #:config-error #:read-config #:config-seed #:config-max-attempts #:config-experiment #:config-initialization #:config-upkeep-p #:config-sources))
 
 (in-package #:rhg.config)
 
@@ -9,10 +9,13 @@
   (:report (lambda (condition stream)
              (princ (config-error-reason condition) stream))))
 
-(defstruct (config (:constructor %make-config (experiment seed max-attempts)))
+(defstruct (config (:constructor %make-config (experiment seed max-attempts initialization upkeep-p sources)))
   (experiment "E00" :type string :read-only t)
   (seed 0 :type rhg.util:u64 :read-only t)
-  (max-attempts 0 :type rhg.util:u64 :read-only t))
+  (max-attempts 0 :type rhg.util:u64 :read-only t)
+  (initialization :b0 :read-only t)
+  (upkeep-p t :type boolean :read-only t)
+  (sources :heterogeneous :read-only t))
 
 (defparameter *field-types*
   '((:schema (eql 2))
@@ -22,7 +25,9 @@
     (:atoms (member 0 256))
     (:matter (member 0 1280))
     (:tokens (member 0 8192))
-    (:max-attempts rhg.util:u64)))
+    (:max-attempts rhg.util:u64)
+    (:upkeep boolean)
+    (:sources (member :heterogeneous :uniform))))
 
 (defun experiment-p (value)
   (member value '("E00" "E01") :test #'equal))
@@ -48,15 +53,18 @@
                  (invalid-config "Invalid value for ~S in the current manifest schema." key))
                (setf (gethash key fields) value)))
     (dolist (field *field-types*)
-      (unless (nth-value 1 (gethash (first field) fields))
+      (unless (or (member (first field) '(:upkeep :sources))
+                  (nth-value 1 (gethash (first field) fields)))
         (invalid-config "Missing manifest field ~S." (first field))))
     (let* ((experiment (gethash :experiment fields))
-           (profile
-             (mapcar (lambda (key) (gethash key fields)) '(:initialization :atoms :matter :tokens)))
-           (expected (if (equal experiment "E00") '(:b0 0 0 0) '(:fixed-ribbons 256 1280 8192))))
-      (unless (equal profile expected)
+           (initialization (gethash :initialization fields))
+           (inventory (mapcar (lambda (key) (gethash key fields)) '(:atoms :matter :tokens)))
+           (empty-p (equal experiment "E00")))
+      (unless (and (equal inventory (if empty-p '(0 0 0) '(256 1280 8192)))
+                   (or (not empty-p) (eq initialization :b0)))
         (invalid-config "Inventory and initialization do not match the ~A profile." experiment))
-      (%make-config experiment (gethash :seed fields) (gethash :max-attempts fields)))))
+      (%make-config experiment (gethash :seed fields) (gethash :max-attempts fields)
+                    initialization (gethash :upkeep fields t) (gethash :sources fields :heterogeneous)))))
 
 (defun read-config (pathname)
   "Read and validate one literal experiment manifest."

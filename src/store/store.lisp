@@ -5,7 +5,8 @@
            #:handle-id #:handle-generation #:atom-state #:port-edge
            #:patch-balances #:inventory #:install-ribbon #:ribbon-bytes
            #:world-outcomes #:active-anchor-count #:physical-inventory
-           #:world-fast-epoch #:checkpoint-world #:restore-world
+           #:world-fast-epoch #:world-upkeep-epoch #:world-maintenance
+           #:world-upkeep-enabled-p #:checkpoint-world #:restore-world
            #:begin-tx #:commit-tx #:abort-tx #:transact
            #:tx-flip #:tx-set-bit #:tx-new-atom #:tx-delete-atom
            #:tx-add-edge #:tx-delete-edge))
@@ -32,7 +33,10 @@
   (vertex nil :type handle :read-only t)
   (port 0 :type (integer 0 3) :read-only t))
 
-(defstruct (hedge (:constructor make-hedge (handle payer endpoints)))
+(defstruct upkeep-record
+  (misses 0 :type (integer 0 4)))
+
+(defstruct (hedge (:include upkeep-record) (:constructor make-hedge (handle payer endpoints)))
   (handle nil :type handle :read-only t)
   (payer 0 :type fixnum :read-only t)
   (endpoints nil :type list :read-only t))
@@ -42,7 +46,7 @@
   (active 0 :type (integer 0))
   (spent 0 :type (integer 0))
   (source-rate 0 :type (integer 0))
-  (children 0 :type (integer 0 64)))
+  (children 0 :type (integer 0)))
 
 (defstruct (entity-table (:constructor %make-entity-table (rows generations free)))
   rows generations free)
@@ -58,31 +62,37 @@
 (defstruct (scope (:constructor make-root-scope (vertices edges ports)))
   vertices edges ports)
 
-(defstruct (binding (:constructor make-binding (target direction)))
+(defstruct (binding (:include upkeep-record) (:constructor make-binding (target direction)))
   target direction)
 
-(defstruct (carrier (:constructor make-carrier (scope bindings pool)))
+(defstruct (carrier (:include upkeep-record) (:constructor make-carrier (scope bindings pool)))
   scope bindings pool
-  ;; Cached strict decode of immutable M2 syntax, including an inert result.
+  ;; Cached strict decode. Maintenance invalidates it when incidence changes.
   (program :unread))
 
 (defstruct (ledger (:constructor make-ledger (matter tokens)))
   (matter 0 :type (integer 0) :read-only t)
   (tokens 0 :type (integer 0) :read-only t))
 
-(defstruct (world (:constructor %make-world (prng width height patches root ledger)))
+(defparameter *maintenance-keys*
+  #(:payments :misses :root-edges-lost :ribbon-links-lost :bindings-lost :shells-lost :peak-patch-overflow))
+
+(defstruct (world (:constructor %make-world (prng width height patches root ledger upkeep-enabled-p)))
   (prng (rhg.util:make-prng 0) :type rhg.util:prng :read-only t)
   (attempt-clock 0 :type rhg.util:u64)
   (fast-epoch 0 :type rhg.util:u64)
   width height patches root ledger
+  (upkeep-enabled-p t :type boolean :read-only t)
+  (maintenance-counts (make-array (length *maintenance-keys*) :initial-element 0))
   scratch schedule
   (outcome-counts (make-hash-table :test #'eq)))
 
-(defun make-flat-world (&key (width 16) (height 16) (seed 0) reserves)
+(defun make-flat-world (&key (width 16) (height 16) (seed 0) reserves (upkeep t))
   "Create a root grid. Each reserve is (row-major patch-id matter active spent)."
   (check-type width (integer 1 256))
   (check-type height (integer 1 256))
   (check-type seed rhg.util:u64)
+  (check-type upkeep boolean)
   (let ((patches (make-array (* width height)))
         (configured (make-hash-table))
         (matter 0)
@@ -108,7 +118,7 @@
                   (make-entity-table capacity) (make-entity-table capacity)
                   (make-array (* +primitive-ports+ capacity) :initial-element nil))))
       (%make-world (rhg.util:make-prng seed) width height patches root
-                   (make-ledger matter tokens)))))
+                   (make-ledger matter tokens) upkeep))))
 
 (defun world-vertices (world)
   (scope-vertices (world-root world)))

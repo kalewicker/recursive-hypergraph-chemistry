@@ -1,9 +1,10 @@
 (in-package #:rhg.engine)
 
-(defun initial-row (table kind constructor)
+(defun insert-row (table kind constructor)
   (let* ((id (vector-pop (entity-table-free table)))
-         (ref (make-handle id 1 kind)))
-    (setf (aref (entity-table-generations table) id) 1
+         (generation (1+ (aref (entity-table-generations table) id)))
+         (ref (make-handle id generation kind)))
+    (setf (aref (entity-table-generations table) id) generation
           (aref (entity-table-rows table) id) (funcall constructor ref))
     ref))
 
@@ -14,12 +15,12 @@
          (ports (make-array (* +primitive-ports+ length) :initial-element nil))
          (previous nil))
     (loop for byte across bytes
-          for ref = (initial-row vertices :vertex
+          for ref = (insert-row vertices :vertex
                      (lambda (handle)
                        (make-vertex handle 0 (ldb (byte 1 6) byte) (logand byte #x3F))))
           do (when previous
                (let ((edge
-                       (initial-row edges :edge
+                       (insert-row edges :edge
                          (lambda (handle)
                            (make-hedge handle 0 (list (make-endpoint previous 1)
                                                       (make-endpoint ref 0)))))))
@@ -55,7 +56,7 @@
                  (< (patch-children patch) +patch-cap+))
       (error "The patch cannot supply the fixed carrier."))
     (let* ((carrier (build-ribbon-carrier bytes code-port (make-patch :active endowment)))
-           (ref (initial-row (world-vertices world) :vertex
+           (ref (insert-row (world-vertices world) :vertex
                   (lambda (handle) (make-vertex handle patch-id 0 0 carrier)))))
       (decf (patch-matter patch) mass)
       (decf (patch-active patch) endowment)
@@ -113,21 +114,55 @@
          (carrier (and row (vertex-carrier row))))
     (when carrier (walk-ribbon carrier))))
 
+(defun executable-carrier-p (carrier)
+  (and carrier (let ((exec (aref (carrier-bindings carrier) 0)))
+                 (and exec (member (binding-direction exec) '(:in :both))))))
+
 (defun validate-carrier (carrier)
   (let* ((scope (carrier-scope carrier))
+         (vertices (scope-vertices scope))
+         (edges (scope-edges scope))
+         (ports (scope-ports scope))
          (bindings (carrier-bindings carrier))
-         (code (aref bindings 1))
-         (pool (carrier-pool carrier)))
-    (validate-entity-table (scope-vertices scope) :vertex #'vertex-handle)
-    (validate-entity-table (scope-edges scope) :edge #'hedge-handle)
-    (assert (walk-ribbon carrier))
-    (when code
-      (assert (eq :both (binding-direction code)))
-      (assert (= 2 (endpoint-port (binding-target code))))
-      (assert (eq (endpoint-vertex (binding-target code))
-                  (endpoint-vertex (binding-target (aref bindings 0))))))
+         (pool (carrier-pool carrier))
+         (count (length (entity-table-rows vertices))))
+    (validate-entity-table vertices :vertex #'vertex-handle)
+    (validate-entity-table edges :edge #'hedge-handle)
+    ;; M2 admits the initial dense token sequence and any subset of its links.
+    (assert (<= 1 count +patch-cap+))
+    (assert (= count (table-live-count vertices)))
+    (assert (= (1- count) (length (entity-table-rows edges))))
+    (assert (= (* +primitive-ports+ count) (length ports)))
+    (assert (< (upkeep-record-misses carrier) 4))
+    (dotimes (index count)
+      (let* ((row (row-at vertices index))
+             (ref (vertex-handle row))
+             (incoming (and (plusp index) (row-at edges (1- index))))
+             (outgoing (and (< index (1- count)) (row-at edges index))))
+        (assert (and (not (vertex-carrier row)) (zerop (vertex-patch row))))
+        (assert (eq (and incoming (hedge-handle incoming)) (aref ports (port-index ref 0))))
+        (assert (eq (and outgoing (hedge-handle outgoing)) (aref ports (port-index ref 1))))
+        (assert (null (aref ports (port-index ref 2))))
+        (assert (null (aref ports (port-index ref 3))))
+        (when outgoing
+          (destructuring-bind (from to) (hedge-endpoints outgoing)
+            (assert (and (eq (endpoint-vertex from) ref) (= 1 (endpoint-port from))))
+            (assert (eq (endpoint-vertex to) (vertex-handle (row-at vertices (1+ index)))))
+            (assert (zerop (endpoint-port to)))
+            (assert (zerop (hedge-payer outgoing)))
+            (assert (< (upkeep-record-misses outgoing) 4))))))
+    (dotimes (out 2)
+      (let ((binding (aref bindings out)))
+        (when binding
+          (let ((target (binding-target binding)))
+            (assert (< (upkeep-record-misses binding) 4))
+            (assert (eq (binding-direction binding) (if (zerop out) :in :both)))
+            (assert (= (endpoint-port target) (* 2 out)))
+            (assert (eq (endpoint-vertex target) (vertex-handle (row-at vertices 0))))))))
     (assert (every (lambda (quantity) (typep quantity '(integer 0)))
                    (list (patch-matter pool) (patch-active pool) (patch-spent pool))))
-    (values (+ 1 (count-if #'identity bindings) (table-live-count (scope-vertices scope))
-               (table-live-count (scope-edges scope)) (patch-matter pool))
+    (assert (zerop (patch-children pool)))
+    (assert (zerop (patch-source-rate pool)))
+    (values (+ 1 (count-if #'identity bindings) count
+               (table-live-count edges) (patch-matter pool))
             (+ (patch-active pool) (patch-spent pool)))))

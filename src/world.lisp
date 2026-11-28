@@ -24,7 +24,7 @@
     (loop for row across rows
           when row
             do (push (vertex-handle row) (aref residents (vertex-patch row)))
-               (when (vertex-carrier row)
+               (when (executable-carrier-p (vertex-carrier row))
                  (push (vertex-handle row) (aref executors (vertex-patch row)))))
     (flet ((nearby (buckets neighbors)
              (sort (loop for index in neighbors append (copy-list (aref buckets index)))
@@ -93,7 +93,10 @@
     (incf (gethash result (world-outcome-counts world) 0))
     (when (zerop (mod (world-attempt-clock world) +fast-epoch-attempts+))
       (incf (world-fast-epoch world))
-      (run-fast-resource-epoch world))
+      (run-fast-resource-epoch world)
+      (when (and (world-upkeep-enabled-p world)
+                 (zerop (mod (world-fast-epoch world) +fast-epochs-per-upkeep+)))
+        (run-upkeep-epoch world)))
     (values result anchor self)))
 
 (defun run-world (world attempt-limit)
@@ -110,8 +113,8 @@
 (defparameter *s2-bond*
   (token-vector #x01 #x03 #x0A #x25 #x2C #x0A #x26 #x2C #x15 #x25 #x2C #x26 #x2C))
 
-(defun make-e01-smoke-world (seed)
-  (let ((world (make-flat-world :width 4 :height 4 :seed seed
+(defun make-e01-smoke-world (seed &key (fixed-ribbons t) (upkeep t) (sources :heterogeneous))
+  (let ((world (make-flat-world :width 4 :height 4 :seed seed :upkeep upkeep
                  :reserves (loop for patch below 16 collect (list patch 80 192 320))))
         (rng (rhg.util:make-prng (rhg.util:derive-seed seed #x494E4954))))
     (dotimes (patch 16)
@@ -126,15 +129,24 @@
                             (when (< pair 4)
                               (assert (eq :staged (tx-add-edge tx (list a 0) (list b 0)))))))))))
         (error "E01 initializer could not build patch ~D." patch)))
-    (dolist (patch '(0 2 8 10))
-      (setf (patch-source-rate (aref (world-patches world) patch)) 64)
-      (install-ribbon world patch *s1-flip*)
-      (install-ribbon world patch *s2-bond*))
+    (let ((placements '(0 2 8 10)))
+      (loop for patch across (world-patches world) for id from 0
+            do (setf (patch-source-rate patch)
+                     (ecase sources
+                       (:heterogeneous (if (member id placements) 64 0))
+                       (:uniform 16))))
+      (when fixed-ribbons
+        (dolist (patch placements)
+          (install-ribbon world patch *s1-flip*)
+          (install-ribbon world patch *s2-bond*))))
     (validate-world world)
     world))
 
 (defun make-world (config)
   (let ((seed (rhg.config:config-seed config)))
     (if (string= "E00" (rhg.config:config-experiment config))
-        (make-flat-world :seed seed)
-        (make-e01-smoke-world seed))))
+        (make-flat-world :seed seed :upkeep (rhg.config:config-upkeep-p config))
+        (make-e01-smoke-world seed
+                              :fixed-ribbons (eq :fixed-ribbons (rhg.config:config-initialization config))
+                              :upkeep (rhg.config:config-upkeep-p config)
+                              :sources (rhg.config:config-sources config)))))

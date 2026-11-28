@@ -20,6 +20,9 @@
                 experiment attempts attempts)
         (format t "~S~%" (list :experiment experiment :attempts attempts
                                :fast-epochs (rhg.engine:world-fast-epoch world)
+                               :upkeep (rhg.engine:world-upkeep-enabled-p world)
+                               :upkeep-epochs (rhg.engine:world-upkeep-epoch world)
+                               :maintenance (rhg.engine:world-maintenance world)
                                :active-anchors (rhg.engine:active-anchor-count world)
                                :inventory (multiple-value-list (rhg.engine:physical-inventory world))
                                :outcomes (rhg.engine:world-outcomes world))))))

@@ -2,7 +2,7 @@
 
 A research simulator for finite, locally interacting hypergraphs with recursive containment and editable physical rules. The research question is whether paid local edits can yield behaviors that persist and support later innovations.
 
-The M2 fixed-rule slice runs physical ribbons against the flat graph store. It includes fast resource epochs and exact checkpoint replay. The [revised research plan](docs/research-plan.md) defines the staged experiments. The [current engine semantics](docs/semantics.md) describe the transaction API and the scope of the fixture results.
+M2 runs fixed physical ribbons against the flat graph store. The engine includes fast resource epochs, upkeep and dissolution, and exact checkpoint replay. The [revised research plan](docs/research-plan.md) defines the staged experiments. The [current engine semantics](docs/semantics.md) describe the transaction API and the scope of the fixture results.
 
 ## Run the engine
 
@@ -27,4 +27,4 @@ sbcl --noinform --script scripts/rhg.lisp run --config configs/E01.sexp --checkp
 sbcl --noinform --script scripts/rhg.lisp resume --checkpoint e01.sexp --until 12288
 ```
 
-E01 reports attempt outcomes and physical inventory in the order atoms, edges, shells, and bindings. This smoke profile exercises the scheduler and fast resource epochs. Upkeep and the full viability experiment remain pending.
+E01 reports attempt outcomes and physical inventory in the order atoms, edges, shells, and bindings. The smoke profile runs for two fast epochs. The longer [fixed-rule viability check](docs/fixed-viability.md) exercises upkeep across four seeds and three controls.
