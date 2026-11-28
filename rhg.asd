@@ -1,0 +1,24 @@
+(asdf:defsystem "rhg"
+  :description "Recursive Hypergraph Chemistry"
+  :version "0.1.0"
+  :depends-on ("rhg/cli")
+  :in-order-to ((test-op (test-op "rhg/tests"))))
+
+(asdf:defsystem "rhg/core"
+  :components ((:file "src/util/prng")
+               (:file "src/config")))
+
+(asdf:defsystem "rhg/engine"
+  :depends-on ("rhg/core")
+  :components ((:file "src/world")))
+
+(asdf:defsystem "rhg/cli"
+  :depends-on ("rhg/engine")
+  :components ((:file "src/cli")))
+
+(asdf:defsystem "rhg/tests"
+  :depends-on ("rhg/cli")
+  :components ((:file "tests/m0"))
+  :perform (test-op (operation component)
+             (declare (ignore operation component))
+             (uiop:symbol-call :rhg.tests :run-tests)))

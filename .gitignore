@@ -1,0 +1,10 @@
+.DS_Store
+.agents/
+.claude/
+.codex/
+.env
+.env.*
+*.fasl
+/cache/
+/output/
+/runs/
