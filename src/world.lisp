@@ -137,7 +137,7 @@
                         anchor self)))))))
 
 (defun step-world (world)
-  "Advance one attempt. Also return the anchor, carrier, and their enclosing path."
+  "Advance one attempt and return outcome, anchor, carrier, path, and recycled U."
   (when (= (world-attempt-clock world) (1- (ash 1 64)))
     (error "Attempt clock is exhausted."))
   (when (and (world-scratch world) (tx-overlay-ticket (world-scratch world)))
@@ -146,13 +146,14 @@
   (multiple-value-bind (result anchor self scope-path) (choose-attempt world)
     (when scope-path (incf (world-scoped-attempts world)))
     (incf (gethash result (world-outcome-counts world) 0))
-    (when (zerop (mod (world-attempt-clock world) +fast-epoch-attempts+))
-      (incf (world-fast-epoch world))
-      (run-fast-resource-epoch world)
-      (when (and (world-upkeep-enabled-p world)
-                 (zerop (mod (world-fast-epoch world) +fast-epochs-per-upkeep+)))
-        (run-upkeep-epoch world)))
-    (values result anchor self (copy-list scope-path))))
+    (let ((recycled 0))
+      (when (zerop (mod (world-attempt-clock world) +fast-epoch-attempts+))
+        (incf (world-fast-epoch world))
+        (setf recycled (run-fast-resource-epoch world))
+        (when (and (world-upkeep-enabled-p world)
+                   (zerop (mod (world-fast-epoch world) +fast-epochs-per-upkeep+)))
+          (run-upkeep-epoch world)))
+      (values result anchor self (copy-list scope-path) recycled))))
 
 (defun run-world (world attempt-limit)
   "Advance until the world's absolute attempt clock reaches ATTEMPT-LIMIT."

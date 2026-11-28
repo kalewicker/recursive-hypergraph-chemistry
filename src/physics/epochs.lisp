@@ -52,12 +52,14 @@
   (let ((patches (world-patches world))
         (requests (make-hash-table :test #'eq))
         (parents nil)
-        (vents nil))
+        (vents nil)
+        (total-recycled 0))
     (diffuse-root-waste world)
     (loop for patch across patches
           for recycled = (min (patch-source-rate patch) (patch-spent patch))
           do (decf (patch-spent patch) recycled)
-             (incf (patch-active patch) recycled))
+             (incf (patch-active patch) recycled)
+             (incf total-recycled recycled))
     (dolist (location (child-scopes world))
       (destructuring-bind (row parent-scope parent-owner depth) location
         (declare (ignore parent-scope depth))
@@ -81,4 +83,5 @@
         (setf (gethash parent requests) pores)
         (grant-seepage parent pores (world-fast-epoch world))))
     (dolist (parent parents)
-      (apply-seepage parent (gethash parent requests)))))
+      (apply-seepage parent (gethash parent requests)))
+    total-recycled))

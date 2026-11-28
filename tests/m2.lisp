@@ -106,7 +106,8 @@
   (let ((world (rhg.engine:make-flat-world :width 4 :height 1
                  :reserves '((0 0 0 160)))))
     (setf (rhg.engine::patch-source-rate (aref (rhg.engine::world-patches world) 1)) 16)
-    (rhg.engine:run-world world 4096)
+    (rhg.engine:run-world world 4095)
+    (assert (= 16 (nth-value 4 (rhg.engine:step-world world))))
     (assert (= 1 (rhg.engine:world-fast-epoch world)))
     (expect-balances world 0 0 0 96)
     (expect-balances world 1 0 16 16)
