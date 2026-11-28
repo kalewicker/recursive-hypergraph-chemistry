@@ -5,6 +5,20 @@
 (defstruct (ribbon-program (:constructor make-program (binders tests actions)))
   binders tests actions)
 
+(defun ribbon-section (opcode)
+  (cond ((<= 2 opcode 5) :binder)
+        ((= opcode 6) :edge)
+        ((<= 8 opcode #x0F) :guard)
+        ((member opcode '(#x10 #x11 #x12 #x13 #x14 #x15 #x16 #x1F #x20 #x23)) :action)))
+
+(defun ribbon-operand-kinds (opcode flag)
+  (case opcode
+    ((6 #x15) (if (zerop flag) '(v p v p) '(v p v p v p)))
+    ((8 9 #x0F) '(v v))
+    ((#x0A #x16) '(v p))
+    ((#x0B #x0C #x10 #x11 #x12 #x14 #x23) '(v))
+    ((#x1F #x20) '(v v v))))
+
 (defun decode-strict-ribbon (bytes)
   "Decode the implemented subset of the strict v0.2 ISA. Invalid programs are inert."
   (unless (and bytes (plusp (length bytes)) (member (aref bytes 0) '(#x01 #x41)))
@@ -26,41 +40,30 @@
             for opcode = (logand byte #x3F)
             for flag = (ldb (byte 1 6) byte)
             do (incf cursor)
-               (cond
-                 ((<= 2 opcode 5)
+               (case (ribbon-section opcode)
+                 (:binder
                   (when (or (> section 0) (= bound 8)) (invalid))
                   (push (instruction opcode flag (list bound)) binders)
                   (incf bound))
-                 ((= opcode 6)
+                 (:edge
                   (when (or (> section 0) (> (incf edges) 8)) (invalid))
-                  (push (instruction opcode flag
-                                     (mapcar #'operand (if (zerop flag) '(v p v p) '(v p v p v p))))
+                  (push (instruction opcode flag (mapcar #'operand (ribbon-operand-kinds opcode flag)))
                         tests))
-                 ((<= 8 opcode #x0F)
+                 (:guard
                   (when (or (> section 1) (> (incf guards) 16)) (invalid))
                   (setf section 1)
-                  (push (instruction opcode flag
-                                     (mapcar #'operand
-                                             (case opcode
-                                               ((8 9 #x0F) '(v v))
-                                               (#x0A '(v p))
-                                               ((#x0B #x0C) '(v)))))
+                  (push (instruction opcode flag (mapcar #'operand (ribbon-operand-kinds opcode flag)))
                         tests))
-                 ((member opcode '(#x10 #x11 #x12 #x13 #x14 #x15 #x16 #x1F #x20 #x23))
+                 (:action
                   (when (>= (length actions) 16) (invalid))
                   (setf section 2)
-                  (let ((args (mapcar #'operand
-                                      (case opcode
-                                        ((#x10 #x11 #x12 #x14 #x23) '(v))
-                                        ((#x1F #x20) '(v v v))
-                                        (#x16 '(v p))
-                                        (#x15 (if (zerop flag) '(v p v p) '(v p v p v p)))))))
+                  (let ((args (mapcar #'operand (ribbon-operand-kinds opcode flag))))
                     (when (= opcode #x13)
                       (when (= bound 8) (invalid))
                       (setf args (list bound))
                       (incf bound))
                     (push (instruction opcode flag args) actions)))
-                 (t (invalid))))
+                 (otherwise (invalid))))
       (unless (and actions (or binders (plusp edges) (= (aref bytes 0) #x41))) (invalid))
       (make-program
        (stable-sort (nreverse binders) #'<
@@ -68,9 +71,66 @@
                            (position (rule-instruction-opcode item) '(5 4 2 3))))
        (nreverse tests) (nreverse actions)))))
 
-(defun cached-ribbon-program (carrier)
-  (when (eq (carrier-program carrier) :unread)
-    (setf (carrier-program carrier) (decode-strict-ribbon (walk-ribbon carrier))))
+(defun decode-forgiving-ribbon (bytes)
+  "Compile an executable prefix without changing or repairing its physical graph."
+  (unless (and bytes (plusp (length bytes)) (member (aref bytes 0) '(#x01 #x41)))
+    (return-from decode-forgiving-ribbon nil))
+  ;; Strict-valid encodings have the same behavior and search order in both modes.
+  (or (decode-strict-ribbon bytes)
+      (let ((cursor 1) (binders nil) (edges nil) (guards nil) (actions nil))
+        (loop while (< cursor (length bytes))
+              for byte = (aref bytes cursor)
+              for opcode = (logand byte #x3F)
+              for section = (ribbon-section opcode)
+              do (incf cursor)
+                 (cond
+                   (section
+                    (let* ((kinds (ribbon-operand-kinds opcode (ldb (byte 1 6) byte)))
+                           (end (+ cursor (length kinds))))
+                      (when (> end (length bytes)) (return))
+                      (let ((entry (cons byte (loop for index from cursor below end
+                                                    collect (logand #x3F (aref bytes index))))))
+                        (ecase section
+                          (:binder (when (< (length binders) 6) (push entry binders)))
+                          (:edge (when (< (length edges) 8) (push entry edges)))
+                          (:guard (when (< (length guards) 16) (push entry guards)))
+                          (:action (push entry actions))))
+                      (setf cursor end)))
+                   ;; Defined but unavailable ISA instructions keep the program inert.
+                   ((<= 2 opcode #x23) (return-from decode-forgiving-ribbon nil))))
+        (let ((bound (+ 2 (length binders)))
+              (action-count 0)
+              (normalized (list #x41)))
+          (labels ((emit (entry)
+                     (let ((byte (car entry)))
+                       (push byte normalized)
+                       (loop for role in (cdr entry)
+                             for kind in (ribbon-operand-kinds (logand byte #x3F) (ldb (byte 1 6) byte))
+                             do (push (ecase kind
+                                        (v (if (<= #x24 role (+ #x23 bound)) role
+                                               (+ #x24 (mod role bound))))
+                                        (p (if (<= #x2C role #x33) role
+                                               (+ #x2C (mod role +primitive-ports+)))))
+                                      normalized)))))
+            (dolist (entry (nconc (nreverse binders) (nreverse edges) (nreverse guards)))
+              (emit entry))
+            (dolist (entry (nreverse actions))
+              (when (= action-count 16) (return))
+              (let ((allocates (= #x13 (logand #x3F (car entry)))))
+                (when (or (not allocates) (< bound 8))
+                  (emit entry)
+                  (incf action-count)
+                  (when allocates (incf bound))))))
+          (decode-strict-ribbon (coerce (nreverse normalized) 'vector))))))
+
+(defun cached-ribbon-program (carrier &optional (mode :strict))
+  (unless (and (eq mode (carrier-program-mode carrier))
+               (not (eq (carrier-program carrier) :unread)))
+    (setf (carrier-program carrier)
+          (ecase mode
+            (:strict (decode-strict-ribbon (walk-ribbon carrier)))
+            (:forgiving (decode-forgiving-ribbon (walk-ribbon-prefix carrier))))
+          (carrier-program-mode carrier) mode))
   (carrier-program carrier))
 
 (defun binder-matches-p (item row)

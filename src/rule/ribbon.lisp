@@ -106,6 +106,19 @@
            (lambda (ref) (token-byte (row-at vertices (handle-id ref))))
            refs))))
 
+(defun walk-ribbon-prefix (carrier)
+  (let* ((binding (aref (carrier-bindings carrier) 0))
+         (scope (carrier-scope carrier))
+         (vertices (scope-vertices scope))
+         (seen (make-array +patch-cap+ :element-type 'bit :initial-element 0)))
+    (when binding
+      (coerce (loop repeat +patch-cap+
+                    for ref = (endpoint-vertex (binding-target binding)) then (ribbon-next scope ref)
+                    while (and ref (zerop (aref seen (handle-id ref))))
+                    do (setf (aref seen (handle-id ref)) 1)
+                    collect (token-byte (row-at vertices (handle-id ref))))
+              '(vector rhg.util:u8)))))
+
 (defun ribbon-bytes (world ref)
   "Read a fresh byte vector from a live carrier's intact physical chain."
   (let* ((row (vertex-at world ref))

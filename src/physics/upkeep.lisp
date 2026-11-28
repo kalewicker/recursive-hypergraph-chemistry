@@ -64,6 +64,12 @@
   (dissolve-edge (world-root world) edge (aref (world-patches world) (hedge-payer edge)))
   (bump-maintenance world :root-edges-lost))
 
+(defun record-ribbon-damage (world row operation)
+  (let ((carrier (vertex-carrier row)))
+    (publish-ribbon-event world (make-ribbon-event world :maintenance operation row (1+ (carrier-version carrier))))
+    (incf (carrier-version carrier))
+    (setf (carrier-program carrier) :unread)))
+
 (defun dissolve-binding (world row slot)
   (let* ((carrier (vertex-carrier row))
          (bindings (carrier-bindings carrier)))
@@ -71,10 +77,8 @@
       (let ((edge (port-edge world (vertex-handle row) slot)))
         (when edge
           (dissolve-root-edge world (row-at (world-edges world) (handle-id edge)))))
-      (setf (aref bindings slot) nil
-            (carrier-program carrier) :unread
-            (world-schedule world) nil)
-      (incf (carrier-version carrier))
+      (record-ribbon-damage world row (if (zerop slot) :exec-binding-lost :code-binding-lost))
+      (setf (aref bindings slot) nil (world-schedule world) nil)
       (incf (patch-matter (carrier-pool carrier)))
       (bump-maintenance world :bindings-lost))))
 
@@ -106,6 +110,7 @@
                                  edge)))))
                  (dolist (end ends)
                    (setf (aref (world-ports world) (port-index (endpoint-vertex end) (endpoint-port end))) ref))))
+    (publish-ribbon-event world (make-ribbon-event world :maintenance :shell-lost row nil))
     (erase-stored-row (world-vertices world) (vertex-handle row))
     (incf (patch-matter parent) (1+ (patch-matter inner)))
     (incf (patch-active parent) (patch-active inner))
@@ -131,8 +136,7 @@
                      (:root-edge (dissolve-root-edge world object))
                      (:link (let ((carrier (vertex-carrier owner)))
                               (dissolve-edge (carrier-scope carrier) object (carrier-pool carrier))
-                              (setf (carrier-program carrier) :unread)
-                              (incf (carrier-version carrier))
+                              (record-ribbon-damage world owner :link-lost)
                               (bump-maintenance world :ribbon-links-lost)))
                      (:binding (dissolve-binding world owner (upkeep-due-port item)))
                      (:shell (dissolve-carrier world owner))))))))

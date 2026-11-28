@@ -49,10 +49,10 @@
         #'string< :key #'car))
 
 (defun ribbon-attempt (world payer self anchor candidates)
-  (multiple-value-bind (tx status) (begin-tx world payer)
+  (multiple-value-bind (tx status) (begin-tx world payer :actor self :anchor anchor)
     (unless tx (return-from ribbon-attempt status))
     (unwind-protect
-         (let ((program (cached-ribbon-program (vertex-carrier (vertex-at world self)))))
+         (let ((program (cached-ribbon-program (vertex-carrier (vertex-at world self)) (world-decoder-mode world))))
            (unless program (return-from ribbon-attempt :invalid-carrier))
            (multiple-value-bind (matches outcome)
                (collect-matches world payer program self anchor candidates)
@@ -99,18 +99,9 @@
         do (step-world world))
   (world-attempt-clock world))
 
-(defun token-vector (&rest octets)
-  (make-array (length octets) :element-type 'rhg.util:u8 :initial-contents octets))
-
-(defparameter *s1-flip* (token-vector #x01 #x42 #x06 #x25 #x2C #x26 #x2C #x10 #x25))
-(defparameter *s2-bond*
-  (token-vector #x01 #x03 #x0A #x25 #x2C #x0A #x26 #x2C #x15 #x25 #x2C #x26 #x2C))
-
-(defun make-e01-smoke-world (seed &key (fixed-ribbons t) (upkeep t) (sources :heterogeneous))
-  (let ((world (make-flat-world :width 4 :height 4 :seed seed :upkeep upkeep
-                 :reserves (loop for patch below 16 collect (list patch 80 192 320))))
-        (rng (rhg.util:make-prng (rhg.util:derive-seed seed #x494E4954))))
-    (dotimes (patch 16)
+(defun populate-ordinary-patches (world seed bonds)
+  (let ((rng (rhg.util:make-prng (rhg.util:derive-seed seed #x494E4954))))
+    (dotimes (patch (length (world-patches world)))
       (unless (eq :commit-ok
                   (transact world patch
                     (lambda (tx)
@@ -119,27 +110,61 @@
                           (assert (eq :staged a-status))
                           (multiple-value-bind (b-status b) (tx-new-atom tx (rhg.util:rng-below rng 2))
                             (assert (eq :staged b-status))
-                            (when (< pair 4)
+                            (when (< pair bonds)
                               (assert (eq :staged (tx-add-edge tx (list a 0) (list b 0)))))))))))
-        (error "E01 initializer could not build patch ~D." patch)))
-    (let ((placements '(0 2 8 10)))
-      (loop for patch across (world-patches world) for id from 0
-            do (setf (patch-source-rate patch)
-                     (ecase sources
-                       (:heterogeneous (if (member id placements) 64 0))
-                       (:uniform 16))))
-      (when fixed-ribbons
-        (dolist (patch placements)
-          (install-ribbon world patch *s1-flip*)
-          (install-ribbon world patch *s2-bond*))))
+        (error "Initializer could not build patch ~D." patch)))))
+
+(defun configure-smoke-sources (world placements sources)
+  (loop for patch across (world-patches world) for id from 0
+        do (setf (patch-source-rate patch)
+                 (ecase sources
+                   (:heterogeneous (if (member id placements) 64 0))
+                   (:uniform 16)))))
+
+(defparameter *smoke-seed-patches* '(0 2 8 10))
+
+(defun make-e01-smoke-world (seed &key (fixed-ribbons t) (upkeep t) (sources :heterogeneous)
+                                       (decoder-mode :strict) (editable-ribbons t))
+  (let ((world (make-flat-world :width 4 :height 4 :seed seed :upkeep upkeep
+                                :decoder-mode decoder-mode :editable-ribbons editable-ribbons
+                                :reserves (loop for patch below 16 collect (list patch 80 192 320)))))
+    (populate-ordinary-patches world seed 4)
+    (configure-smoke-sources world *smoke-seed-patches* sources)
+    (when fixed-ribbons
+      (dolist (patch *smoke-seed-patches*)
+        (install-ribbon world patch *s1-flip*)
+        (install-ribbon world patch *s2-bond*)))
+    (validate-world world)
+    world))
+
+(defun make-e02-smoke-world (seed &key (b1 t) (upkeep t) (sources :heterogeneous)
+                                       (decoder-mode :strict) (editable-ribbons t))
+  (let* ((matter (loop for patch below 16
+                       collect (if (member patch *smoke-seed-patches*) 256 48)))
+         ;; Paid ordinary initialization uses 57 U at each patch.
+         (world (make-flat-world :width 4 :height 4 :seed seed :upkeep upkeep
+                                 :decoder-mode decoder-mode :editable-ribbons editable-ribbons
+                                 :reserves (loop for m in matter for patch from 0
+                                                 collect (list patch m 185 327)))))
+    (populate-ordinary-patches world seed 8)
+    (configure-smoke-sources world *smoke-seed-patches* sources)
+    (when b1
+      (dolist (patch *smoke-seed-patches*)
+        (dolist (seed *b1-catalog*)
+          (install-ribbon world patch (cdr seed)))))
     (validate-world world)
     world))
 
 (defun make-world (config)
-  (let ((seed (rhg.config:config-seed config)))
-    (if (string= "E00" (rhg.config:config-experiment config))
-        (make-flat-world :seed seed :upkeep (rhg.config:config-upkeep-p config))
-        (make-e01-smoke-world seed
-                              :fixed-ribbons (eq :fixed-ribbons (rhg.config:config-initialization config))
-                              :upkeep (rhg.config:config-upkeep-p config)
-                              :sources (rhg.config:config-sources config)))))
+  (let ((seed (rhg.config:config-seed config))
+        (experiment (rhg.config:config-experiment config))
+        (initialization (rhg.config:config-initialization config))
+        (options (list :upkeep (rhg.config:config-upkeep-p config)
+                       :decoder-mode (rhg.config:config-decoder-mode config)
+                       :editable-ribbons (rhg.config:config-editable-ribbons-p config))))
+    (cond ((string= "E00" experiment) (apply #'make-flat-world :seed seed options))
+          ((string= "E01" experiment)
+           (apply #'make-e01-smoke-world seed :fixed-ribbons (eq :fixed-ribbons initialization)
+                  :sources (rhg.config:config-sources config) options))
+          (t (apply #'make-e02-smoke-world seed :b1 (eq :b1 initialization)
+                    :sources (rhg.config:config-sources config) options)))))

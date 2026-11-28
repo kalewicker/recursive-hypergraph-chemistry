@@ -30,7 +30,7 @@
           (snapshot-patch (carrier-pool carrier)))))
 
 (defun snapshot-world (world)
-  (list :rhg-ribbon-3 (world-width world) (world-height world)
+  (list :rhg-ribbon-4 (world-width world) (world-height world)
         (ledger-matter (world-ledger world)) (ledger-tokens (world-ledger world))
         (world-prng-state world) (world-attempt-clock world) (world-fast-epoch world)
         (world-outcomes world) (map 'list #'snapshot-patch (world-patches world))
@@ -42,7 +42,10 @@
                    (when carrier (snapshot-carrier carrier))))))
         (snapshot-table (world-edges world) #'snapshot-edge)
         (world-upkeep-enabled-p world)
-        (coerce (world-maintenance-counts world) 'list)))
+        (coerce (world-maintenance-counts world) 'list)
+        (list (world-decoder-mode world) (world-editable-ribbons-p world)
+              (world-ribbon-event-count world) (world-ribbon-events world)
+              (coerce (world-ribbon-origin-counts world) 'list))))
 
 (defun snapshot-checksum (form)
   (let* ((text (with-standard-io-syntax (write-to-string form :pretty nil :circle t)))
@@ -147,7 +150,7 @@
          edge)))))
 
 (defun restore-ribbon-carrier (form version)
-  (unless (eq version :rhg-ribbon-3)
+  (unless (member version '(:rhg-ribbon-3 :rhg-ribbon-4))
     (return-from restore-ribbon-carrier (restore-legacy-carrier form version)))
   (destructuring-bind (tokens links bindings misses revision pool) form
     (assert (= (length bindings) 2))
@@ -177,44 +180,61 @@
 
 (defun restore-snapshot (form)
   (destructuring-bind (version width height matter tokens seed attempt epoch outcomes patches vertices edges
-                        &optional (upkeep nil upkeep-supplied-p) (maintenance nil counts-supplied-p))
+                        &optional (upkeep nil upkeep-supplied-p) (maintenance nil counts-supplied-p)
+                          (ribbon-state nil ribbon-state-supplied-p))
       form
-    (let ((legacy (eq version :rhg-fixed-1)))
-      (unless (or (and legacy (not upkeep-supplied-p))
-                  (and (member version '(:rhg-fixed-2 :rhg-ribbon-3)) upkeep-supplied-p counts-supplied-p))
+    (let ((legacy (eq version :rhg-fixed-1))
+          (has-ribbon-state (eq version :rhg-ribbon-4)))
+      (unless (and (eq has-ribbon-state ribbon-state-supplied-p)
+                   (or (and legacy (not upkeep-supplied-p))
+                       (and (member version '(:rhg-fixed-2 :rhg-ribbon-3 :rhg-ribbon-4))
+                            upkeep-supplied-p counts-supplied-p)))
         (error "Unsupported checkpoint version or shape."))
       (check-type attempt rhg.util:u64)
       (check-type epoch rhg.util:u64)
       (assert (= epoch (floor attempt +fast-epoch-attempts+)))
-      (let ((world (make-flat-world :width width :height height :seed seed :upkeep upkeep
-                                    :reserves (list (list 0 matter tokens 0)))))
-        (unless legacy
-          (assert (= (length maintenance) (length *maintenance-keys*)))
-          (loop for value in maintenance for id from 0
-                do (check-type value (integer 0))
-                   (setf (aref (world-maintenance-counts world) id) value)))
-        (setf (world-attempt-clock world) attempt (world-fast-epoch world) epoch)
-        (assert (= (length patches) (length (world-patches world))))
-        (loop for patch in patches for id from 0
-              do (setf (aref (world-patches world) id) (restore-patch patch)))
-        (loop for (status . count) in outcomes
-              do (check-type status keyword)
-                 (check-type count (integer 1))
-                 (assert (not (gethash status (world-outcome-counts world))))
-                 (setf (gethash status (world-outcome-counts world)) count))
-        (assert (= attempt (reduce #'+ outcomes :key #'cdr)))
-        (restore-table
-         (world-vertices world) vertices :vertex
-         (lambda (ref row)
-           (destructuring-bind (patch state role carrier) row
-             (assert (patch-valid-p world patch))
-             (check-type state bit)
-             (check-type role rhg.util:role-code)
-             (make-vertex ref patch state role
-                          (when carrier (restore-ribbon-carrier carrier version))))))
-        (restore-edge-table (world-root world) edges (lambda (payer) (patch-valid-p world payer)) legacy)
-        (validate-world world)
-        world))))
+      (destructuring-bind (mode editable event-count events origin-counts)
+          (if has-ribbon-state ribbon-state '(:strict t 0 nil (0 0 0)))
+        (check-type event-count (integer 0))
+        (assert (= (length events) (min event-count +ribbon-event-window+)))
+        (assert (= (length origin-counts) (length *ribbon-event-origins*)))
+        (assert (every (lambda (count) (typep count '(integer 0))) origin-counts))
+        (assert (= event-count (reduce #'+ origin-counts)))
+        (let ((world (make-flat-world :width width :height height :seed seed :upkeep upkeep
+                                      :decoder-mode mode :editable-ribbons editable
+                                      :reserves (list (list 0 matter tokens 0)))))
+          (setf (world-ribbon-event-count world) (- event-count (length events)))
+          (dolist (event events)
+            (publish-ribbon-event world event))
+          (assert (every #'<= (world-ribbon-origin-counts world) origin-counts))
+          (replace (world-ribbon-origin-counts world) origin-counts)
+          (unless legacy
+            (assert (= (length maintenance) (length *maintenance-keys*)))
+            (loop for value in maintenance for id from 0
+                  do (check-type value (integer 0))
+                     (setf (aref (world-maintenance-counts world) id) value)))
+          (setf (world-attempt-clock world) attempt (world-fast-epoch world) epoch)
+          (assert (= (length patches) (length (world-patches world))))
+          (loop for patch in patches for id from 0
+                do (setf (aref (world-patches world) id) (restore-patch patch)))
+          (loop for (status . count) in outcomes
+                do (check-type status keyword)
+                   (check-type count (integer 1))
+                   (assert (not (gethash status (world-outcome-counts world))))
+                   (setf (gethash status (world-outcome-counts world)) count))
+          (assert (= attempt (reduce #'+ outcomes :key #'cdr)))
+          (restore-table
+           (world-vertices world) vertices :vertex
+           (lambda (ref row)
+             (destructuring-bind (patch state role carrier) row
+               (assert (patch-valid-p world patch))
+               (check-type state bit)
+               (check-type role rhg.util:role-code)
+               (make-vertex ref patch state role
+                            (when carrier (restore-ribbon-carrier carrier version))))))
+          (restore-edge-table (world-root world) edges (lambda (payer) (patch-valid-p world payer)) legacy)
+          (validate-world world)
+          world)))))
 
 (defun restore-world (pathname)
   (with-open-file (stream pathname :external-format :utf-8)

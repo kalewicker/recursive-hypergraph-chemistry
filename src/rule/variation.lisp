@@ -95,7 +95,12 @@
            (decf (patch-matter patch) matter)
            nil))))
 
-(defun stage-carrier-edit (overlay exterior carrier edits)
+(defun stage-carrier-edit (world overlay exterior carrier edits operation details &optional source)
+  (let ((actor (tx-overlay-actor overlay)))
+    (push (make-ribbon-event world (if actor :endogenous :fixture) operation exterior (carrier-version carrier)
+                             :actor actor :anchor (tx-overlay-anchor overlay)
+                             :source (carrier-identity source) :details details)
+          (tx-overlay-ribbon-events overlay)))
   (let ((ref (vertex-handle exterior)))
     (stage-row overlay (tx-overlay-vertices overlay) ref
                (make-vertex ref (vertex-patch exterior) (vertex-state exterior)
@@ -106,6 +111,7 @@
   "Stage OP_EDIT_DATA using the projected exterior selector and payload."
   (check-type flag bit)
   (with-tx-edit (tx world overlay)
+    (unless (world-editable-ribbons-p world) (reject-edit :permission-denied))
     (multiple-value-bind (rows failure) (projected-local-rows world overlay (list target selector payload))
       (when failure (reject-edit failure))
       (destructuring-bind (target-row selector-row payload-row) rows
@@ -146,12 +152,15 @@
                      (setf (aref (entity-table-rows table) id) (token-vertex ref replacement))))
                   (2 (ribbon-insert scope ref (list (token-byte payload-row))))
                   (3 (ribbon-delete scope (nth (1- cursor) refs) ref)))
-                (stage-carrier-edit overlay target-row copy edits)))))))))
+                (stage-carrier-edit world overlay target-row copy edits :edit-data
+                                    (list :selector (ref-identity selector) :payload (ref-identity payload)
+                                          :mode mode :cursor (min cursor (1- len))))))))))))
 
 (defun tx-copy-slice (tx source target selector flag)
   "Stage OP_COPY_SLICE. Read the projected source before changing the target."
   (check-type flag bit)
   (with-tx-edit (tx world overlay)
+    (unless (world-editable-ribbons-p world) (reject-edit :permission-denied))
     (multiple-value-bind (rows failure) (projected-local-rows world overlay (list source target selector))
       (when failure (reject-edit failure))
       (destructuring-bind (source-row target-row selector-row) rows
@@ -178,7 +187,10 @@
                      (cursor (nth (mod role (length refs)) refs))
                      (bytes (coerce (subseq source-bytes start end) 'list)))
                 (ribbon-insert (carrier-scope copy) cursor bytes)
-                (stage-carrier-edit overlay target-row copy edits)))))))))
+                (stage-carrier-edit world overlay target-row copy edits :copy-slice
+                                    (list :selector (ref-identity selector) :start start :length count
+                                          :after (mod role (length refs)))
+                                    source-row)))))))))
 
 (defun tx-move (tx ref flag &optional self)
   "Move a root vertex one cardinal patch, preserving its incident edges."

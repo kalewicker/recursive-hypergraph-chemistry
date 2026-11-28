@@ -7,6 +7,8 @@
            #:world-outcomes #:active-anchor-count #:physical-inventory
            #:world-fast-epoch #:world-upkeep-epoch #:world-maintenance
            #:world-upkeep-enabled-p #:checkpoint-world #:restore-world
+           #:world-decoder-mode #:world-editable-ribbons-p #:world-ribbon-events #:world-ribbon-event-count
+           #:world-ribbon-origin-count
            #:begin-tx #:commit-tx #:abort-tx #:transact
            #:tx-flip #:tx-set-bit #:tx-new-atom #:tx-delete-atom
            #:tx-add-edge #:tx-delete-edge #:tx-edit-data #:tx-copy-slice #:tx-set-role #:tx-move))
@@ -69,7 +71,8 @@
   scope bindings pool
   (version 0 :type (integer 0))
   ;; Cached strict decode. Maintenance invalidates it when incidence changes.
-  (program :unread))
+  (program :unread)
+  program-mode)
 
 (defstruct (ledger (:constructor make-ledger (matter tokens)))
   (matter 0 :type (integer 0) :read-only t)
@@ -78,22 +81,32 @@
 (defparameter *maintenance-keys*
   #(:payments :misses :root-edges-lost :ribbon-links-lost :bindings-lost :shells-lost :peak-patch-overflow))
 
-(defstruct (world (:constructor %make-world (prng width height patches root ledger upkeep-enabled-p)))
+(defconstant +ribbon-event-window+ 256)
+(defparameter *ribbon-event-origins* #(:endogenous :fixture :maintenance))
+
+(defstruct (world (:constructor %make-world (prng width height patches root ledger upkeep-enabled-p decoder-mode editable-ribbons-p)))
   (prng (rhg.util:make-prng 0) :type rhg.util:prng :read-only t)
   (attempt-clock 0 :type rhg.util:u64)
   (fast-epoch 0 :type rhg.util:u64)
   width height patches root ledger
   (upkeep-enabled-p t :type boolean :read-only t)
+  (decoder-mode :strict :type (member :strict :forgiving) :read-only t)
+  (editable-ribbons-p t :type boolean :read-only t)
+  (ribbon-event-count 0 :type (integer 0))
+  (ribbon-origin-counts (make-array (length *ribbon-event-origins*) :initial-element 0))
+  (ribbon-event-window (make-array +ribbon-event-window+ :initial-element nil))
   (maintenance-counts (make-array (length *maintenance-keys*) :initial-element 0))
   scratch schedule
   (outcome-counts (make-hash-table :test #'eq)))
 
-(defun make-flat-world (&key (width 16) (height 16) (seed 0) reserves (upkeep t))
+(defun make-flat-world (&key (width 16) (height 16) (seed 0) reserves (upkeep t) (decoder-mode :strict) (editable-ribbons t))
   "Create a root grid. Each reserve is (row-major patch-id matter active spent)."
   (check-type width (integer 1 256))
   (check-type height (integer 1 256))
   (check-type seed rhg.util:u64)
   (check-type upkeep boolean)
+  (check-type decoder-mode (member :strict :forgiving))
+  (check-type editable-ribbons boolean)
   (let ((patches (make-array (* width height)))
         (configured (make-hash-table))
         (matter 0)
@@ -119,7 +132,7 @@
                   (make-entity-table capacity) (make-entity-table capacity)
                   (make-array (* +primitive-ports+ capacity) :initial-element nil))))
       (%make-world (rhg.util:make-prng seed) width height patches root
-                   (make-ledger matter tokens) upkeep))))
+                   (make-ledger matter tokens) upkeep decoder-mode editable-ribbons))))
 
 (defun world-vertices (world)
   (scope-vertices (world-root world)))
@@ -215,3 +228,29 @@
   (dolist (end (hedge-endpoints edge))
     (setf (aref (scope-ports scope) (port-index (endpoint-vertex end) (endpoint-port end))) nil))
   (erase-stored-row (scope-edges scope) (hedge-handle edge)))
+
+(defun ref-identity (ref)
+  (when ref (list (handle-id ref) (handle-generation ref))))
+
+(defun carrier-identity (row)
+  (when row
+    (append (ref-identity (vertex-handle row)) (list (carrier-version (vertex-carrier row))))))
+
+(defun world-ribbon-origin-count (world origin)
+  (aref (world-ribbon-origin-counts world) (position origin *ribbon-event-origins*)))
+
+(defun publish-ribbon-event (world event)
+  (let ((index (world-ribbon-event-count world)))
+    (setf (aref (world-ribbon-event-window world) (mod index +ribbon-event-window+)) event)
+    (incf (world-ribbon-event-count world))
+    (incf (aref (world-ribbon-origin-counts world) (position (getf event :origin) *ribbon-event-origins*)))))
+
+(defun world-ribbon-events (world)
+  (let ((count (world-ribbon-event-count world)))
+    (loop for index from (max 0 (- count +ribbon-event-window+)) below count
+          collect (copy-tree (aref (world-ribbon-event-window world) (mod index +ribbon-event-window+))))))
+
+(defun make-ribbon-event (world origin operation target new-version &key actor anchor source details)
+  (list :attempt (world-attempt-clock world) :origin origin :operation operation
+        :target (carrier-identity target) :new-version new-version
+        :actor actor :anchor anchor :source source :details details))

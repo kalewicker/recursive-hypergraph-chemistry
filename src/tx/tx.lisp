@@ -9,7 +9,7 @@
 
 (defstruct tx-overlay
   ticket
-  payer
+  payer actor anchor ribbon-events
   failure
   (edits 0)
   (vertices (make-tx-layer))
@@ -27,22 +27,33 @@
   (clrhash (tx-overlay-patches overlay))
   (setf (tx-overlay-ticket overlay) nil
         (tx-overlay-failure overlay) nil
+        (tx-overlay-actor overlay) nil
+        (tx-overlay-anchor overlay) nil
+        (tx-overlay-ribbon-events overlay) nil
         (tx-overlay-edits overlay) 0))
 
-(defun begin-tx (world payer)
+(defun begin-tx (world payer &key actor anchor)
   "Reserve the world's overlay and pay the 1 U attempt fee at PAYER."
   (unless (patch-valid-p world payer)
     (return-from begin-tx (values nil :permission-denied)))
   (let* ((overlay (or (world-scratch world)
                       (setf (world-scratch world) (make-tx-overlay))))
-         (patch (aref (world-patches world) payer)))
+         (patch (aref (world-patches world) payer))
+         (actor-row (and actor (vertex-at world actor))))
     (cond ((tx-overlay-ticket overlay) (values nil :conflict))
+          ((or (and actor (null actor-row)) (and anchor (null (vertex-at world anchor))))
+           (values nil :stale-handle))
+          ((and actor-row (null (vertex-carrier actor-row))) (values nil :permission-denied))
           ((zerop (patch-active patch)) (values nil :no-energy))
           (t
-           (let ((ticket (make-transaction world)))
+           (let ((ticket (make-transaction world))
+                 (actor-identity (carrier-identity actor-row))
+                 (anchor-identity (ref-identity anchor)))
              (debit-energy patch 1)
              (setf (tx-overlay-ticket overlay) ticket
-                   (tx-overlay-payer overlay) payer)
+                   (tx-overlay-payer overlay) payer
+                   (tx-overlay-actor overlay) actor-identity
+                   (tx-overlay-anchor overlay) anchor-identity)
              (values ticket :ready))))))
 
 (defun active-overlay (tx)
@@ -274,6 +285,8 @@
         (setf (aref (world-ports world) id) (gethash id ports)))
       (dolist (id patch-ids)
         (setf (aref (world-patches world) id) (gethash id patches))))
+    (dolist (event (nreverse (tx-overlay-ribbon-events overlay)))
+      (publish-ribbon-event world event))
     (clear-overlay overlay)
     :commit-ok))
 
