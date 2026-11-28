@@ -1,0 +1,133 @@
+(in-package #:rhg.engine)
+
+(defun initial-row (table kind constructor)
+  (let* ((id (vector-pop (entity-table-free table)))
+         (ref (make-handle id 1 kind)))
+    (setf (aref (entity-table-generations table) id) 1
+          (aref (entity-table-rows table) id) (funcall constructor ref))
+    ref))
+
+(defun make-ribbon-scope (bytes)
+  (let* ((length (length bytes))
+         (vertices (make-entity-table length))
+         (edges (make-entity-table (1- length)))
+         (ports (make-array (* +primitive-ports+ length) :initial-element nil))
+         (previous nil))
+    (loop for byte across bytes
+          for ref = (initial-row vertices :vertex
+                     (lambda (handle)
+                       (make-vertex handle 0 (ldb (byte 1 6) byte) (logand byte #x3F))))
+          do (when previous
+               (let ((edge
+                       (initial-row edges :edge
+                         (lambda (handle)
+                           (make-hedge handle 0 (list (make-endpoint previous 1)
+                                                      (make-endpoint ref 0)))))))
+                 (setf (aref ports (port-index previous 1)) edge
+                       (aref ports (port-index ref 0)) edge)))
+             (setf previous ref))
+    (make-root-scope vertices edges ports)))
+
+(defun build-ribbon-carrier (bytes code-port pool)
+  (let* ((scope (make-ribbon-scope bytes))
+         (head (vertex-handle (row-at (scope-vertices scope) 0))))
+    (make-carrier scope
+                  (vector (make-binding (make-endpoint head 0) :in)
+                          (and code-port (make-binding (make-endpoint head 2) :both)))
+                  pool)))
+
+(defun install-ribbon (world patch-id bytes &key (endowment 0) (code-port t))
+  "Install a fixed physical carrier during initialization. Return its exterior handle."
+  (check-type endowment (integer 0))
+  (check-type bytes (vector (unsigned-byte 8)))
+  (unless (and (zerop (world-attempt-clock world))
+               (not (and (world-scratch world) (tx-overlay-ticket (world-scratch world)))))
+    (error "Fixed carriers can only be installed in a quiescent initializer."))
+  (unless (and (patch-valid-p world patch-id)
+               (<= 1 (length bytes) 64)
+               (every (lambda (token) (< token 128)) bytes))
+    (error "Invalid fixed ribbon or patch."))
+  (let* ((patch (aref (world-patches world) patch-id))
+         ;; N atoms + N-1 links + 1 shell + 1 or 2 bindings.
+         (mass (+ (* 2 (length bytes)) (if code-port 2 1))))
+    (unless (and (>= (patch-matter patch) mass)
+                 (>= (patch-active patch) endowment)
+                 (< (patch-children patch) +patch-cap+))
+      (error "The patch cannot supply the fixed carrier."))
+    (let* ((carrier (build-ribbon-carrier bytes code-port (make-patch :active endowment)))
+           (ref (initial-row (world-vertices world) :vertex
+                  (lambda (handle) (make-vertex handle patch-id 0 0 carrier)))))
+      (decf (patch-matter patch) mass)
+      (decf (patch-active patch) endowment)
+      (incf (patch-children patch))
+      (setf (world-schedule world) nil)
+      ref)))
+
+(defun walk-ribbon (carrier)
+  "Decode the physical P1-to-P0 chain into octets, or return NIL for a malformed chain."
+  (let* ((scope (carrier-scope carrier))
+         (vertices (scope-vertices scope))
+         (edges (scope-edges scope))
+         (ports (scope-ports scope))
+         (binding (aref (carrier-bindings carrier) 0)))
+    (unless (and binding (member (binding-direction binding) '(:in :both)))
+      (return-from walk-ribbon nil))
+    (let* ((target (binding-target binding))
+           (head (endpoint-vertex target))
+           (size (table-live-count vertices))
+           (bytes (make-array size :element-type 'rhg.util:u8))
+           (seen (make-array size :element-type 'bit :initial-element 0)))
+      (unless (and (zerop (endpoint-port target)) (<= 1 size 64)
+                   (= size (length (entity-table-rows vertices)))
+                   (= (1- size) (table-live-count edges)))
+        (return-from walk-ribbon nil))
+      (loop with current = head
+            with previous = nil
+            for index below size
+            for id = (handle-id current)
+            for row = (row-at vertices id)
+            for edge = (aref ports (port-index current 1))
+            do (unless (and row (eq (vertex-handle row) current)
+                            (zerop (aref seen id))
+                            (eq previous (aref ports (port-index current 0)))
+                            (null (aref ports (port-index current 2)))
+                            (null (aref ports (port-index current 3))))
+                 (return-from walk-ribbon nil))
+               (setf (aref seen id) 1
+                     (aref bytes index) (logior (ash (vertex-state row) 6) (vertex-role row)))
+               (if (= index (1- size))
+                   (when edge (return-from walk-ribbon nil))
+                   (let* ((link (and edge (row-at edges (handle-id edge))))
+                          (ends (and link (hedge-endpoints link)))
+                          (next (find 0 ends :key #'endpoint-port))
+                          (out (find 1 ends :key #'endpoint-port)))
+                     (unless (and link (eq edge (hedge-handle link)) (= (length ends) 2)
+                                  next out (eq current (endpoint-vertex out)))
+                       (return-from walk-ribbon nil))
+                     (setf previous edge current (endpoint-vertex next)))))
+      bytes)))
+
+(defun ribbon-bytes (world ref)
+  "Read a fresh byte vector from a live carrier's physical chain."
+  (let* ((row (vertex-at world ref))
+         (carrier (and row (vertex-carrier row))))
+    (when carrier (walk-ribbon carrier))))
+
+(defun validate-carrier (carrier)
+  (let* ((scope (carrier-scope carrier))
+         (bindings (carrier-bindings carrier))
+         (code (aref bindings 1))
+         (pool (carrier-pool carrier)))
+    (validate-entity-table (scope-vertices scope) :vertex #'vertex-handle)
+    (validate-entity-table (scope-edges scope) :edge #'hedge-handle)
+    (assert (walk-ribbon carrier))
+    (when code
+      (assert (eq :both (binding-direction code)))
+      (assert (= 2 (endpoint-port (binding-target code))))
+      (assert (eq (endpoint-vertex (binding-target code))
+                  (endpoint-vertex (binding-target (aref bindings 0))))))
+    (assert (every (lambda (quantity) (typep quantity '(integer 0)))
+                   (list (patch-matter pool) (patch-active pool) (patch-spent pool))))
+    (values (+ 1 (count-if #'identity bindings) (table-live-count (scope-vertices scope))
+               (table-live-count (scope-edges scope)) (patch-matter pool))
+            (+ (patch-active pool) (patch-spent pool)))))

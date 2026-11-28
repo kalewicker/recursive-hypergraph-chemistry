@@ -3,7 +3,9 @@
   (:export #:make-world #:make-flat-world #:step-world #:run-world
            #:world-attempt-clock #:world-prng-state #:validate-world
            #:handle-id #:handle-generation #:atom-state #:port-edge
-           #:patch-balances #:inventory
+           #:patch-balances #:inventory #:install-ribbon #:ribbon-bytes
+           #:world-outcomes #:active-anchor-count #:physical-inventory
+           #:world-fast-epoch #:checkpoint-world #:restore-world
            #:begin-tx #:commit-tx #:abort-tx #:transact
            #:tx-flip #:tx-set-bit #:tx-new-atom #:tx-delete-atom
            #:tx-add-edge #:tx-delete-edge))
@@ -19,11 +21,12 @@
   (generation 1 :type (integer 1) :read-only t)
   (kind :vertex :type (member :vertex :edge) :read-only t))
 
-(defstruct (vertex (:constructor make-vertex (handle patch state &optional (role 0))))
+(defstruct (vertex (:constructor make-vertex (handle patch state &optional (role 0) carrier)))
   (handle nil :type handle :read-only t)
   (patch 0 :type fixnum :read-only t)
   (state 0 :type bit :read-only t)
-  (role 0 :type rhg.util:role-code :read-only t))
+  (role 0 :type rhg.util:role-code :read-only t)
+  (carrier nil :read-only t))
 
 (defstruct (endpoint (:constructor make-endpoint (vertex port)))
   (vertex nil :type handle :read-only t)
@@ -38,6 +41,7 @@
   (matter 0 :type (integer 0))
   (active 0 :type (integer 0))
   (spent 0 :type (integer 0))
+  (source-rate 0 :type (integer 0))
   (children 0 :type (integer 0 64)))
 
 (defstruct (entity-table (:constructor %make-entity-table (rows generations free)))
@@ -54,6 +58,14 @@
 (defstruct (scope (:constructor make-root-scope (vertices edges ports)))
   vertices edges ports)
 
+(defstruct (binding (:constructor make-binding (target direction)))
+  target direction)
+
+(defstruct (carrier (:constructor make-carrier (scope bindings pool)))
+  scope bindings pool
+  ;; Cached strict decode of immutable M2 syntax, including an inert result.
+  (program :unread))
+
 (defstruct (ledger (:constructor make-ledger (matter tokens)))
   (matter 0 :type (integer 0) :read-only t)
   (tokens 0 :type (integer 0) :read-only t))
@@ -61,8 +73,10 @@
 (defstruct (world (:constructor %make-world (prng width height patches root ledger)))
   (prng (rhg.util:make-prng 0) :type rhg.util:prng :read-only t)
   (attempt-clock 0 :type rhg.util:u64)
+  (fast-epoch 0 :type rhg.util:u64)
   width height patches root ledger
-  scratch)
+  scratch schedule
+  (outcome-counts (make-hash-table :test #'eq)))
 
 (defun make-flat-world (&key (width 16) (height 16) (seed 0) reserves)
   "Create a root grid. Each reserve is (row-major patch-id matter active spent)."
@@ -133,20 +147,42 @@
 (defun atom-state (world ref)
   "Return the live atom's bit, or NIL for a stale reference."
   (let ((row (vertex-at world ref)))
-    (when row (vertex-state row))))
+    (when (and row (not (vertex-carrier row))) (vertex-state row))))
+
+(defun vertex-port-p (row port)
+  (and (typep port '(integer 0 3))
+       (or (null (vertex-carrier row))
+           (and (< port 2) (aref (carrier-bindings (vertex-carrier row)) port)))))
 
 (defun port-edge (world ref port)
   (check-type port (integer 0 3))
-  (when (vertex-at world ref)
-    (aref (world-ports world) (port-index ref port))))
+  (let ((row (vertex-at world ref)))
+    (when (and row (vertex-port-p row port))
+      (aref (world-ports world) (port-index ref port)))))
 
 (defun patch-balances (world index)
   "Return inactive matter, active energy, and spent energy as three values."
   (let ((patch (aref (world-patches world) index)))
     (values (patch-matter patch) (patch-active patch) (patch-spent patch))))
 
+(defun physical-inventory (world)
+  "Return total atoms, edges, shells, and bindings, including fixed ribbons."
+  (let ((atoms 0) (edges (table-live-count (world-edges world))) (shells 0) (bindings 0))
+    (loop for row across (entity-table-rows (world-vertices world))
+          when row
+            do (let ((carrier (vertex-carrier row)))
+                 (if carrier
+                     (let ((scope (carrier-scope carrier)))
+                       (incf shells)
+                       (incf atoms (table-live-count (scope-vertices scope)))
+                       (incf edges (table-live-count (scope-edges scope)))
+                       (incf bindings (count-if #'identity (carrier-bindings carrier))))
+                     (incf atoms))))
+    (values atoms edges shells bindings)))
+
+(defun table-live-count (table)
+  (- (length (entity-table-rows table)) (length (entity-table-free table))))
+
 (defun inventory (world)
-  "Return live atom and edge counts."
-  (flet ((live-count (table)
-           (- (length (entity-table-rows table)) (length (entity-table-free table)))))
-    (values (live-count (world-vertices world)) (live-count (world-edges world)))))
+  "Return live root vertex and edge counts."
+  (values (table-live-count (world-vertices world)) (table-live-count (world-edges world))))

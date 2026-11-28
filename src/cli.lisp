@@ -5,15 +5,24 @@
 (in-package #:rhg.cli)
 
 (defun print-usage (stream)
-  (format stream "Usage: sbcl --script scripts/rhg.lisp <test|validate MANIFEST|run --config MANIFEST>~%"))
+  (format stream "Usage: sbcl --script scripts/rhg.lisp COMMAND~%~
+                  ~2Ttest~%~
+                  ~2Tvalidate MANIFEST~%~
+                  ~2Trun --config MANIFEST [--checkpoint FILE]~%~
+                  ~2Tresume --checkpoint FILE --until ATTEMPTS~%"))
 
-(defun run-manifest (pathname)
-  (let* ((config (rhg.config:read-config pathname))
-         (world (rhg.engine:make-world config))
-         (attempts (rhg.engine:run-world world (rhg.config:config-max-attempts config))))
+(defun run-simulation (world experiment attempt-limit checkpoint)
+  (let ((attempts (rhg.engine:run-world world attempt-limit)))
     (rhg.engine:validate-world world)
-    (format t "(:experiment ~S :attempts ~D :empty-active-world ~D :commits 0)~%"
-            "E00" attempts attempts)))
+    (when checkpoint (rhg.engine:checkpoint-world world checkpoint))
+    (if (equal experiment "E00")
+        (format t "(:experiment ~S :attempts ~D :empty-active-world ~D :commits 0)~%"
+                experiment attempts attempts)
+        (format t "~S~%" (list :experiment experiment :attempts attempts
+                               :fast-epochs (rhg.engine:world-fast-epoch world)
+                               :active-anchors (rhg.engine:active-anchor-count world)
+                               :inventory (multiple-value-list (rhg.engine:physical-inventory world))
+                               :outcomes (rhg.engine:world-outcomes world))))))
 
 (defun main (arguments)
   (handler-case
@@ -22,10 +31,23 @@
           ((and (equal command "test") (null option))
            (asdf:test-system "rhg"))
           ((and (equal command "validate") option (null pathname))
-           (rhg.config:read-config option)
-           (format t "Valid E00 manifest.~%"))
-          ((and (equal command "run") (equal option "--config") pathname (null extra))
-           (run-manifest pathname))
+           (let ((config (rhg.config:read-config option)))
+             (format t "Valid ~A manifest.~%" (rhg.config:config-experiment config))))
+          ((and (equal command "run") (equal option "--config") pathname
+                (or (null extra)
+                    (and (= (length extra) 2) (equal (first extra) "--checkpoint"))))
+           (let ((config (rhg.config:read-config pathname)))
+             (run-simulation (rhg.engine:make-world config)
+                             (rhg.config:config-experiment config)
+                             (rhg.config:config-max-attempts config) (second extra))))
+          ((and (equal command "resume") (equal option "--checkpoint") pathname
+                (= (length extra) 2) (equal (first extra) "--until"))
+           (let ((limit (parse-integer (second extra)))
+                 (world (rhg.engine:restore-world pathname)))
+             (check-type limit rhg.util:u64)
+             (when (< limit (rhg.engine:world-attempt-clock world))
+               (error "The resume limit precedes the checkpoint."))
+             (run-simulation world :resumed limit nil)))
           ((and (equal command "--help") (null option))
            (print-usage *standard-output*))
           (t

@@ -36,7 +36,11 @@
           when row
             do (assert (patch-valid-p world (vertex-patch row)))
                (incf (aref counts (vertex-patch row)))
-               (incf matter))
+               (if (vertex-carrier row)
+                   (multiple-value-bind (m n) (validate-carrier (vertex-carrier row))
+                     (incf matter m)
+                     (incf tokens n))
+                   (incf matter)))
     (loop for row across (entity-table-rows edges)
           when row
             do (let ((endpoints (hedge-endpoints row)))
