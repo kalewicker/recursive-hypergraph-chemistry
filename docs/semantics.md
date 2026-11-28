@@ -111,3 +111,17 @@ F07 exercises a paid relay through two membranes in both directions. The authore
 The fifth value of `step-world` reports active energy produced by source recycling during the attempt. It is zero away from a fast epoch boundary. The readout leaves the simulation and checkpoint state unchanged.
 
 The [M4.5 viability result](physics-viability.md) records the freeze of the v0.2 cost table and strict reference decoder. The reference source ceiling is 64 U per source per fast epoch.
+
+## M5 physical calls and bounded reflection
+
+`OP_CALL` takes a module and an argument. Both must resolve to live local vertices in the transaction, and the module must carry a decodable physical ribbon. The callee matches with fresh registers, with `V0` bound to its carrier and `V1` to the argument. It inherits the event's contact set and can match newly staged local vertices. Its matcher reads projected graph, mailbox, reservation, and pool state.
+
+Each call stages 1 U and one edit unit. The callee's actions pay their usual costs from the same pool. All frames share an event budget of 256 matcher checks, 512 execution instructions, and 32 edit units. At most eight frames can run at once, including the outer frame. Reentry into an active carrier or a ninth frame fails with `:vm-budget`.
+
+`OP_RET` ends its current frame and returns its flag bit. Falling through the end returns zero. `OP_CALL[0]` accepts either bit, and `OP_CALL[1]` fails with `:no-match` on zero. All edits and call fees commit as one event. Failure discards the entire overlay and retains the ordinary base attempt fee. Edit provenance identifies the frame that performed the edit.
+
+The decoder compiles actions into a flat byte vector. The cache keys on the physical ribbon version, ISA, decoder mode, and enabled opcodes. A running frame continues with the bytecode it opened. A subsequent call can execute code changed earlier in the same transaction. Disabling the cache runs the same bytecode interpreter with on-demand decoding.
+
+`world-call-metrics` reports committed calls, peak frames, matcher checks, and VM instructions. Logical work includes rejected attempts. Version-7 checkpoints preserve these counters and the call and cache settings. Restore rebuilds derived bytecode as needed. Versions 1–6 load with calls disabled and the cache enabled.
+
+F12 compares two calls with their literal expansion. Both perform the same atom edits, with total fees of 6 U for calls and 4 U for expansion. F13 checks recursion limits and shared budgets. The [E03 engineering report](call-viability.md) records the bounded panel with authored rules.

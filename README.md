@@ -50,3 +50,10 @@ sbcl --noinform --script scripts/rhg.lisp run --config configs/E05.sexp
 ```
 
 The [M4.5 viability report](docs/physics-viability.md) records the full B1 seed sweep, fossil controls, and decoder assay. The registered gates passed at 21 upkeep epochs. The reference uses the existing v0.2 costs, 64 U per source per fast epoch, and strict decoding.
+
+M5 adds paid calls between physical ribbons in the same scope. The E03 smoke manifest supplies authored callers and callees. Set `:cache nil` to decode on demand or `:composition :expanded` to run the literal expansion. The [E03 engineering report](docs/call-viability.md) records the fixture and cache replay results.
+
+```sh
+sbcl --noinform --script scripts/rhg.lisp run --config configs/E03.sexp
+sbcl --noinform --script scripts/call-viability.lisp
+```
