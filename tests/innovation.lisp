@@ -95,6 +95,82 @@
         (assert (eq :copy-slice (getf (first splice) :kind)))
         (assert (equal (getf (first splice) :signature) (getf (second call) :signature)))))))
 
+(defun test-innovation-ancestry-window ()
+  (let ((observer (rhg.observer:make-innovation-observer :ancestry-attempts 10))
+        (recent '(:signature (1 2 1) :record (1 1 0)))
+        (later '(:signature (2 2 1) :record (2 1 0))))
+    (rhg.observer:observe-innovation observer nil 100 0 :baseline)
+    (flet ((commit (attempt id origin population parents &optional truncated)
+             (rhg.observer:observe-innovation
+              observer population attempt 0 :commit
+              (list :id id :origin origin :dependencies-truncated truncated
+                    :dependencies (mapcar (lambda (parent) (list :event parent)) parents)))))
+      (commit 101 1 :perturbation nil nil)
+      (commit 102 2 :fixture nil nil)
+      (commit 105 3 :endogenous nil '(1 1))
+      (commit 106 4 :endogenous nil '(1))
+      (commit 107 5 :endogenous nil '(3 4) t)
+      (commit 111 6 :endogenous (list recent) '(3 4 5))
+      (commit 112 7 :endogenous (list recent later) '(6)))
+    (let* ((report (rhg.observer:innovation-report observer))
+           (rules (getf report :rules))
+           (birth (getf (first rules) :birth))
+           (inside (getf birth :observed-ancestry))
+           (outside (getf (getf (second rules) :birth) :observed-ancestry)))
+      (assert (= 10 (getf report :ancestry-attempts)))
+      (assert (eq :endogenous (getf birth :origin)))
+      (assert (eq :mixed (getf inside :observed-origin-mix)))
+      (assert (= 101 (getf inside :from-attempt)))
+      (assert (null (getf inside :capture-start-limited)))
+      (assert (equal '(:event 1 :attempt 101) (getf inside :latest-perturbation)))
+      (assert (equal '(:endogenous 3 :fixture 0 :perturbation 1 :unknown 0)
+                     (getf inside :ancestor-origins)))
+      (assert (= 4 (getf inside :ancestor-count)))
+      (assert (= 3 (getf inside :observed-depth)))
+      (assert (= 0 (getf inside :expired-parent-count)))
+      (assert (= 1 (getf inside :truncated-event-count)))
+      (assert (= 102 (getf outside :from-attempt)))
+      (assert (eq :endogenous (getf outside :observed-origin-mix)))
+      (assert (null (getf outside :latest-perturbation)))
+      (assert (= 1 (getf outside :expired-parent-count)))
+      (assert (= 1 (getf outside :truncated-event-count))))))
+
+(defun test-innovation-perturbation-attribution ()
+  (multiple-value-bind (world selector make-generator new-action seed latent destination)
+      (generator-version-fixture)
+    (declare (ignore seed))
+    (let ((observer (rhg.observer:make-innovation-observer))
+          (events nil))
+      (rhg.observer:observe-innovation observer (rhg.engine:capture-rule-population world) 0 0 :baseline)
+      (rhg.engine:call-with-lineage
+       world
+       (lambda ()
+         (assert (eq :stale-handle
+                     (rhg.engine:transact world 0 (lambda (tx) (rhg.engine:tx-flip tx nil))
+                                          :lineage-origin :perturbation)))
+         (assert (eq :commit-ok
+                     (rhg.engine:transact
+                      world 0 (lambda (tx) (rhg.engine:tx-edit-data tx latent selector make-generator 0))
+                      :lineage-origin :perturbation)))
+         (assert (eq :commit-ok (rhg.engine::ribbon-attempt
+                                 world 0 latent selector (list selector destination new-action)))))
+       :window 0 :rule-uses t
+       :emit (lambda (event)
+               (push event events)
+               (rhg.observer:observe-innovation observer (rhg.engine:capture-rule-population world)
+                                                0 0 :commit event)))
+      (assert (equal '(:endogenous :perturbation) (mapcar (lambda (event) (getf event :origin)) events)))
+      (let* ((report (rhg.observer:innovation-report observer))
+             (rule (find 2 (getf report :rules) :key (lambda (entry) (getf (getf entry :birth) :event))))
+             (birth (getf rule :birth))
+             (ancestry (getf birth :observed-ancestry)))
+        (assert (eq :endogenous (getf birth :origin)))
+        (assert (getf ancestry :capture-start-limited))
+        (assert (eq :mixed (getf ancestry :observed-origin-mix)))
+        (assert (equal '(:event 1 :attempt 0) (getf ancestry :latest-perturbation)))
+        (assert (= 1 (getf ancestry :observed-depth))))
+      (assert (rhg.engine:validate-world world)))))
+
 (defun test-innovation-replay-and-work ()
   (let* ((config (rhg.config:read-config (asdf:system-relative-pathname "rhg" "configs/E03.sexp")))
          (reference (rhg.engine:make-world config))
@@ -113,7 +189,8 @@
 
 (defun run-innovation-tests ()
   (dolist (test '(test-innovation-retention test-innovation-generator-attribution
-                 test-innovation-call-and-splice test-innovation-replay-and-work))
+                 test-innovation-call-and-splice test-innovation-ancestry-window
+                 test-innovation-perturbation-attribution test-innovation-replay-and-work))
     (funcall test)
     (format t "~A passed.~%" test))
-  (format t "M7 retained rule novelty: 4 checks passed.~%"))
+  (format t "M7 retained rule novelty: 6 checks passed.~%"))

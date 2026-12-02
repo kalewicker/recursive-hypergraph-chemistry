@@ -2,7 +2,8 @@
 
 (defparameter *retention-horizons* '(5 20 100))
 
-(defstruct innovation-observer
+(defstruct (innovation-observer (:constructor %make-innovation-observer (history)))
+  history
   (rules (make-hash-table :test #'equal))
   (present (make-hash-table :test #'equal))
   ordered
@@ -14,6 +15,10 @@
   (calls 0)
   (copies 0)
   (reappearances 0))
+
+(defun make-innovation-observer (&key (ancestry-attempts +default-ancestry-attempts+))
+  (check-type ancestry-attempts rhg.util:u64)
+  (%make-innovation-observer (make-ancestry-history ancestry-attempts)))
 
 (defun innovation-rule-for (observer signature)
   (let ((rules (innovation-observer-rules observer)))
@@ -44,15 +49,18 @@
                     (equal (getf location :scope-path) (getf edit :scope-path)))))
            (getf event :structural-ancestry)))
 
-(defun innovation-birth (location event phase clock)
+(defun innovation-birth (location event phase clock ancestry)
   (let ((edit (when (eq phase :commit) (matching-ribbon-edit location event))))
     (list* :phase phase :origin (case phase
                                  (:baseline :baseline)
-                                 (:commit (if (eq :endogenous (getf (or edit event) :origin))
-                                              :endogenous :exogenous))
+                                 (:commit (case (getf event :origin)
+                                            (:endogenous :endogenous)
+                                            ((:fixture :perturbation) :exogenous)
+                                            (otherwise :unresolved)))
                                  (:upkeep :exogenous)
                                  (otherwise :unresolved))
            :event (when (eq phase :commit) (getf event :id))
+           :event-origin (when (eq phase :commit) (getf event :origin))
            :coincident-event (when (eq phase :commit-and-upkeep) (getf event :id))
            :record (getf location :record)
            :scope-path (getf location :scope-path)
@@ -62,13 +70,17 @@
                                           (getf event :dependencies)))
            :dependencies-truncated (when (eq phase :commit) (getf event :dependencies-truncated))
            :structural-ancestry edit
+           :observed-ancestry ancestry
            clock)))
 
 (defun observe-innovation (observer population attempt upkeep phase &optional event)
   "Consume detached rule locations and optional committed uses for one completed state."
   (let ((clock (list :attempt attempt :upkeep-epoch upkeep))
+        (history (innovation-observer-history observer))
         (previous (innovation-observer-present observer))
-        (present (make-hash-table :test #'equal)))
+        (present (make-hash-table :test #'equal))
+        (ancestry nil))
+    (advance-ancestry-history history attempt event)
     (record-innovation-uses observer event
                             (if (eq phase :commit-and-upkeep)
                                 (list :attempt attempt :upkeep-epoch (1- upkeep))
@@ -79,7 +91,10 @@
           (setf (gethash signature present) t)
           (let ((entry (innovation-rule-for observer signature)))
             (cond ((null (innovation-rule-birth entry))
-                   (setf (innovation-rule-birth entry) (innovation-birth location event phase clock)))
+                   (when (and event (eq phase :commit) (null ancestry))
+                     (setf ancestry (ancestry-summary history (getf event :id))))
+                   (setf (innovation-rule-birth entry)
+                         (innovation-birth location event phase clock ancestry)))
                   ((null (gethash signature previous))
                    (incf (innovation-rule-reappearances entry))))
             (setf (innovation-rule-last-seen entry) clock)
@@ -125,6 +140,7 @@
          (baseline (count :baseline births :key (lambda (birth) (getf birth :phase)))))
     (copy-tree
      (list :observations (innovation-observer-observations observer)
+           :ancestry-attempts (ancestry-history-lookback (innovation-observer-history observer))
            :baseline-signatures baseline :new-signatures (- (length births) baseline)
            :use-only-signatures (- (length rules) (length births))
            :rules rules))))

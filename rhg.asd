@@ -33,7 +33,7 @@
 (asdf:defsystem "rhg/observer"
   :depends-on ("rhg/core")
   :serial t
-  :components ((:file "src/observer") (:file "src/innovation")))
+  :components ((:file "src/observer") (:file "src/innovation-ancestry") (:file "src/innovation")))
 
 (asdf:defsystem "rhg/experiments"
   :depends-on ("rhg/engine" "rhg/observer" "sb-posix")

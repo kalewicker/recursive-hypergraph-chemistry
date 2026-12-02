@@ -11,8 +11,9 @@
   (row-writers (make-hash-table :test #'eq :weakness :key))
   (code-writers (make-hash-table :test #'eq :weakness :key)))
 
-(defstruct (lineage-transaction (:constructor make-lineage-transaction (recorder)))
+(defstruct (lineage-transaction (:constructor make-lineage-transaction (recorder origin)))
   recorder
+  origin
   reads
   rule-uses
   truncated-p

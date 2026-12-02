@@ -13,7 +13,7 @@
                   ~2Tobserve --config MANIFEST [--until ATTEMPTS] [--run DIR]~%~
                   ~2Tobserve --checkpoint FILE [--until ATTEMPTS]~%~
                   ~2Ttrace --checkpoint FILE --until ATTEMPTS~%~
-                  ~2Tinnovation --checkpoint FILE --until ATTEMPTS~%~
+                  ~2Tinnovation --checkpoint FILE --until ATTEMPTS [--ancestry-attempts N]~%~
                   ~2Treport (--run DIR | --samples FILE)... [--output DIR]~%"))
 
 (defun observe-simulation (option pathname options)
@@ -124,10 +124,15 @@
                 (= (length extra) 2) (equal (first extra) "--until"))
            (trace-checkpoint pathname (parse-integer (second extra))))
           ((and (equal command "innovation") (equal option "--checkpoint") pathname
-                (= (length extra) 2) (equal (first extra) "--until"))
+                (equal (first extra) "--until")
+                (or (= (length extra) 2)
+                    (and (= (length extra) 4) (equal (third extra) "--ancestry-attempts"))))
            (rhg.experiments:write-telemetry-record
             (rhg.experiments:run-innovation (rhg.engine:restore-world pathname)
-                                            (parse-integer (second extra)))
+                                            (parse-integer (second extra))
+                                            :ancestry-attempts (if (fourth extra)
+                                                                  (parse-integer (fourth extra))
+                                                                  rhg.observer:+default-ancestry-attempts+))
             *standard-output*))
           ((equal command "report")
            (report-command (rest arguments)))

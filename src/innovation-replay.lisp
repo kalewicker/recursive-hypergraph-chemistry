@@ -3,12 +3,12 @@
 (defun completed-upkeep-epochs (world)
   (if (rhg.engine:world-upkeep-enabled-p world) (rhg.engine:world-upkeep-epoch world) 0))
 
-(defun run-innovation (world limit)
+(defun run-innovation (world limit &key (ancestry-attempts rhg.observer:+default-ancestry-attempts+))
   "Replay to LIMIT and return a retained rule novelty report scoped to this interval."
   (check-type limit rhg.util:u64)
   (let* ((start (rhg.engine:world-attempt-clock world))
          (upkeep (completed-upkeep-epochs world))
-         (observer (rhg.observer:make-innovation-observer))
+         (observer (rhg.observer:make-innovation-observer :ancestry-attempts ancestry-attempts))
          (meter (rhg.engine:make-work-meter))
          (event nil))
     (when (< limit start) (error "The innovation limit precedes the starting attempt."))

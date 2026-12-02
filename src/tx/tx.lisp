@@ -85,8 +85,11 @@ EMIT, when supplied, receives a detached event after each completed transaction 
       (clrhash (lineage-row-writers *lineage*))
       (clrhash (lineage-code-writers *lineage*)))))
 
-(defun begin-tx (world payer &key actor anchor scope-path)
+(defun begin-tx (world payer &key actor anchor scope-path lineage-origin)
   "Reserve the world's overlay and pay the 1 U attempt fee at PAYER."
+  (check-type lineage-origin (member nil :perturbation))
+  (when (and lineage-origin actor)
+    (error "A lineage perturbation label requires a host transaction."))
   (charge-work :transactions (+ 1 (length scope-path)))
   (let* ((owner-row (and scope-path (owner-at-path world scope-path)))
          (owner (and owner-row (vertex-carrier owner-row))))
@@ -116,8 +119,10 @@ EMIT, when supplied, receives a detached event after each completed transaction 
                      (tx-overlay-parent-scope overlay) (and owner (scope-at-path world (butlast scope-path)))
                      (tx-overlay-parent-owner overlay) (and owner (owner-at-path world (butlast scope-path)))
                      (tx-overlay-payer overlay) payer
-                     (tx-overlay-lineage overlay) (when (tracing-world-p world)
-                                                    (make-lineage-transaction *lineage*))
+                     (tx-overlay-lineage overlay)
+                     (when (tracing-world-p world)
+                       (make-lineage-transaction *lineage*
+                                                 (or lineage-origin (if actor :endogenous :fixture))))
                      (tx-overlay-actor overlay) actor-identity
                      (tx-overlay-anchor overlay) anchor-identity)
                (values ticket :ready)))))))
@@ -448,7 +453,7 @@ EMIT, when supplied, receives a detached event after each completed transaction 
             :attempt (world-attempt-clock world) :fast-epoch (world-fast-epoch world)
             :upkeep-epoch (world-upkeep-epoch world) :payer (tx-overlay-payer overlay)
             :scope-path (tx-overlay-path overlay) :actor actor :anchor (tx-overlay-anchor overlay)
-            :origin (if actor :endogenous :fixture)
+            :origin (lineage-transaction-origin trace)
             :dependencies (reverse (lineage-transaction-reads trace))
             :dependencies-truncated (lineage-transaction-truncated-p trace)
             :vertex-effects (lineage-effects vertices (scope-vertices scope)
@@ -516,9 +521,9 @@ EMIT, when supplied, receives a detached event after each completed transaction 
       (when trace (publish-lineage trace event))
       :commit-ok)))
 
-(defun transact (world payer edit-function &key scope-path)
-  "Pay for one attempt, call EDIT-FUNCTION with its ticket, and commit on success."
-  (multiple-value-bind (tx status) (begin-tx world payer :scope-path scope-path)
+(defun transact (world payer edit-function &key scope-path lineage-origin)
+  "Pay for one attempt, apply EDIT-FUNCTION, and commit. LINEAGE-ORIGIN may label a perturbation."
+  (multiple-value-bind (tx status) (begin-tx world payer :scope-path scope-path :lineage-origin lineage-origin)
     (if tx
         (unwind-protect
              (progn (funcall edit-function tx)

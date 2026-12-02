@@ -12,7 +12,7 @@ sbcl --noinform --script scripts/rhg.lisp trace --checkpoint e01.sexp --until 32
 | --- | --- |
 | `:id` | Commit sequence starting at 1 for this capture. Dependencies point to smaller IDs in the same capture. |
 | `:attempt`, `:fast-epoch`, `:upkeep-epoch` | Clocks at commit. An epoch boundary scheduled on that attempt is processed afterward. |
-| `:scope-path`, `:payer`, `:actor`, `:anchor`, `:origin` | Scope path from the root, paying patch in that scope, actor with ribbon version, anchor, and origin. Direct transaction fixtures may share an attempt clock. |
+| `:scope-path`, `:payer`, `:actor`, `:anchor`, `:origin` | Scope path from the root, paying patch in that scope, actor with ribbon version, anchor, and origin. An origin is `:endogenous` for a ribbon-driven transaction, `:fixture` for a direct host transaction, or `:perturbation` for an explicitly labeled host intervention. Direct transactions may share an attempt clock. |
 | `:dependencies` | Earlier captured writers of vertex rows read through the transaction overlay and of exact ribbon versions read for execution, editing, or splice. Each entry has the writer event ID, kind, scoped record identity, and scope path at the read. Identities include slot and generation. Ribbon identities also include version. |
 | `:dependencies-truncated` | The transaction observed more than 128 distinct dependencies on captured writes. The list retains the first 128 in observation order. |
 | `:vertex-effects`, `:edge-effects` | Before and after values of written rows in the transaction scope, ordered by slot. A missing row is `nil`. |
@@ -28,6 +28,8 @@ The Lisp API `rhg.engine:call-with-lineage` runs a zero-argument function and re
 Supply `:emit` to receive a detached event as each transaction or simulation step completes. The CLI uses `:window 0` and a sink to save the full stream without holding a ring. A sink error stops the replay with the current step's outcome and epoch updates already applied. Keep the sink read-only with respect to simulation state.
 
 Supply `:rule-uses t` to include `:rule-uses` in each event. It records the canonical signatures and versioned locations of the root frame, nested calls, and executable splice donors encountered in that successful transaction. [Retained rule novelty](innovation.md)
+
+For an authored intervention during capture, pass `:lineage-origin :perturbation` to `rhg.engine:transact`. The label applies to the committed trace event. Existing physical ribbon-event records still store their ordinary origin and remain part of the checkpoint format.
 
 ## Verification
 

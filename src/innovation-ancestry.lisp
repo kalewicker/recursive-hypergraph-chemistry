@@ -1,0 +1,106 @@
+(in-package #:rhg.observer)
+
+(defconstant +default-ancestry-attempts+ 81920)
+
+(defstruct (ancestry-event (:constructor make-ancestry-event (id attempt origin parents truncated-p)))
+  id attempt origin parents truncated-p)
+
+(defstruct (ancestry-history (:constructor make-ancestry-history (lookback)))
+  lookback
+  start
+  (last-attempt 0)
+  (last-id 0)
+  head tail
+  (events (make-hash-table :test #'eql)))
+
+(defun advance-ancestry-history (history attempt event)
+  (unless (>= attempt (ancestry-history-last-attempt history))
+    (error "Innovation observations must be in attempt order."))
+  (let* ((id (getf event :id))
+         (parents (remove-duplicates (mapcar (lambda (read) (getf read :event))
+                                             (getf event :dependencies))))
+         (events (ancestry-history-events history))
+         (lower (- attempt (ancestry-history-lookback history))))
+    (when event
+      (unless (and (eql id (1+ (ancestry-history-last-id history)))
+                   (every (lambda (parent) (and (integerp parent) (< 0 parent id))) parents))
+        (error "Innovation observations require consecutive lineage events with earlier parents."))
+      (let ((event-attempt (getf event :attempt attempt)))
+        (unless (eql attempt event-attempt)
+          (error "The lineage event attempt differs from the innovation observation."))))
+    (setf (ancestry-history-last-attempt history) attempt)
+    (unless (ancestry-history-start history)
+      (setf (ancestry-history-start history) attempt))
+    (loop while (and (ancestry-history-head history)
+                     (< (ancestry-event-attempt (first (ancestry-history-head history))) lower))
+          do (remhash (ancestry-event-id (pop (ancestry-history-head history))) events))
+    (unless (ancestry-history-head history)
+      (setf (ancestry-history-tail history) nil))
+    (when event
+      (let* ((entry (make-ancestry-event id attempt (or (getf event :origin) :unknown)
+                                         parents (getf event :dependencies-truncated)))
+             (link (list entry)))
+        (if (ancestry-history-tail history)
+            (setf (cdr (ancestry-history-tail history)) link)
+            (setf (ancestry-history-head history) link))
+        (setf (ancestry-history-tail history) link
+              (ancestry-history-last-id history) id
+              (gethash id events) entry)))))
+
+(defun ancestry-depth (ascending-events)
+  (let ((depths (make-hash-table :test #'eql))
+        (depth 0))
+    (dolist (event ascending-events depth)
+      (setf depth (loop for parent in (ancestry-event-parents event)
+                        for previous = (gethash parent depths)
+                        when previous maximize (1+ previous))
+            (gethash (ancestry-event-id event) depths) depth))))
+
+(defun ancestry-summary (history birth-id)
+  (let* ((seen (make-hash-table :test #'eql))
+         (events (ancestry-history-events history))
+         (birth (gethash birth-id events))
+         (lower (- (ancestry-event-attempt birth) (ancestry-history-lookback history)))
+         (pending (list birth-id))
+         (reachable nil)
+         (endogenous 0) (fixture 0) (perturbation 0) (unknown 0)
+         (expired 0) (truncated 0)
+         (latest-perturbation nil))
+    (loop while pending for id = (pop pending)
+          unless (gethash id seen)
+            do (setf (gethash id seen) t)
+               (let ((event (gethash id events)))
+                 (if event
+                     (progn
+                       (push event reachable)
+                       (dolist (parent (ancestry-event-parents event)) (push parent pending))
+                       (when (ancestry-event-truncated-p event) (incf truncated))
+                       (unless (= id birth-id)
+                         (case (ancestry-event-origin event)
+                           (:endogenous (incf endogenous))
+                           (:fixture (incf fixture))
+                           (:perturbation
+                            (incf perturbation)
+                            (when (or (null latest-perturbation)
+                                      (> id (getf latest-perturbation :event)))
+                              (setf latest-perturbation
+                                    (list :event id :attempt (ancestry-event-attempt event)))))
+                           (otherwise (incf unknown)))))
+                     (incf expired))))
+    (let ((endogenous-p (or (plusp endogenous) (eq :endogenous (ancestry-event-origin birth))))
+          (external-p (or (plusp (+ fixture perturbation))
+                          (member (ancestry-event-origin birth) '(:fixture :perturbation)))))
+      (list :from-attempt (max lower (ancestry-history-start history))
+            :through-attempt (ancestry-event-attempt birth)
+            :capture-start-limited (< lower (ancestry-history-start history))
+            :observed-origin-mix (cond ((and endogenous-p external-p) :mixed)
+                                       (endogenous-p :endogenous)
+                                       (external-p :exogenous)
+                                       (t :unresolved))
+            :ancestor-count (1- (length reachable))
+            :ancestor-origins (list :endogenous endogenous :fixture fixture :perturbation perturbation
+                                    :unknown unknown)
+            :latest-perturbation latest-perturbation
+            :observed-depth (ancestry-depth (sort reachable #'< :key #'ancestry-event-id))
+            :expired-parent-count expired
+            :truncated-event-count truncated))))

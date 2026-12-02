@@ -16,6 +16,14 @@ The census runs at the starting checkpoint, after each committed attempt and com
 
 Each record contains the first successful frame's lineage ID and location, root-frame and nested-call counts, and executable splice-donor counts. Multiple uses in one transaction are counted individually. Failed transactions contribute no committed uses. The report includes the number of new signatures per logical simulation work unit. Census and attribution overhead are excluded from that denominator.
 
+## Ancestry lookback
+
+Each transaction birth reports its immediate origin and a separate `:observed-ancestry` summary. The observer walks captured vertex and ribbon read dependencies back from the birth event through an inclusive attempt window. The default is 81,920 attempts, equivalent to five regular upkeep intervals. Use `--ancestry-attempts N` to declare another window. A zero lookback includes earlier event IDs on the same attempt.
+
+The summary counts each reachable prior event once and reports its origin, the latest observed perturbation, and the longest observed dependency path in edges. An endogenous birth with a reachable fixture or perturbation has a `:mixed` observed origin mix. Its immediate origin remains endogenous. A birth after the same ancestor ages out reflects the new window. The original birth report retains its historical attribution.
+
+`:capture-start-limited`, `:expired-parent-count`, and `:truncated-event-count` report where observation coverage limits the result. Known parents older than the lookback are expired. Baseline versions and untracked read types have no parent IDs. Observed depth is a lower bound on the captured dependency graph. The report leaves ancestry empty for baseline, upkeep-only, and unresolved simultaneous commit and upkeep births. The observer consumes consecutive commit IDs, beginning at 1. [Transaction lineage and perturbation labels](lineage.md)
+
 ## Retention
 
 Retention follows a signature across all carriers. The first spell continues while at least one executable copy is present at each census. The horizons are 5, 20, and 100 completed upkeep epochs after first appearance.
@@ -30,10 +38,14 @@ Retention follows a signature across all carriers. The first spell continues whi
 
 First loss and last confirmed presence are reported as census clocks. Later sightings increment reappearances. They leave the first spell's result intact. With upkeep disabled, no upkeep horizons elapse.
 
-This evaluator reports immediate attribution and scoped ribbon reads. Mixed ancestry across generations, repeatable behavioral classes, and verified innovation chains require additional evidence. Every signature's probe status is `:unprobed`. A full census after each committed attempt makes this command suitable for bounded diagnostic replays.
+Observed dependency paths include candidate reads. Establishing which reads were necessary, whether behavior was repeatable, and whether an innovation chain was functional requires intervention evidence. Every signature's probe status is `:unprobed`. A full census after each committed attempt makes this command suitable for bounded diagnostic replays.
 
 ## Verification
 
 The authored generator first produces a second copy of the seed signature, then a distinct downstream rule that executes successfully. The fixture covers rollback, version-specific attribution, and canonical deduplication. The composition fixture recovers committed call and splice reuse. The retention fixture crosses all three horizons and includes a loss at the 20-epoch boundary, reappearance, and right censoring. In the scheduled E03 regression, the report's frame and call counts agree with engine totals and its work count and terminal state match an unobserved replay.
 
 All six E00–E05 profiles also matched their archived terminal checkpoints byte for byte at seed 101 after 106,496 attempts each. Metered simulation work and root-frame commit counts agreed with unobserved execution. Two CLI runs from the same E03 checkpoint produced byte-identical reports and preserved the checkpoint. [Archived replay baselines](telemetry-regression.md)
+
+The perturbation fixture traces a host edit through a subsequent ribbon-driven birth and checks that a failed intervention produces no event. The ancestry-window fixture checks a shared ancestor across two branches, exclusion of an unrelated event, a truncated read set, and expiration just beyond the inclusive boundary.
+
+The same E00–E05 replay regression passed with ancestry enabled. In the E02 CLI replay at seed 101, the default window found observed birth depths up to 31 edges. A zero-attempt window gave depth zero for every scheduled birth. Both windows reported the same number of new signatures and the same simulation work, and repeated default-window runs produced identical reports.
