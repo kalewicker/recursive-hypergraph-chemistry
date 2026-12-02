@@ -2,7 +2,7 @@
   (:use #:cl #:rhg.snapshot)
   (:export #:observe #:+telemetry-schema+
            #:make-innovation-observer #:observe-innovation #:innovation-report
-           #:+default-ancestry-attempts+))
+           #:+default-ancestry-attempts+ #:score-relay-response))
 
 (in-package #:rhg.observer)
 

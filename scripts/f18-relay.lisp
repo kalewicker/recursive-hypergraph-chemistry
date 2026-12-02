@@ -1,9 +1,11 @@
 (require :asdf)
 
 (let* ((directory (uiop:pathname-directory-pathname *load-truename*))
-       (root (uiop:pathname-parent-directory-pathname directory)))
+       (root (uiop:pathname-parent-directory-pathname directory))
+       (*standard-output* *error-output*))
   (asdf:load-asd (merge-pathnames "rhg.asd" root))
-  (asdf:load-system "rhg/probes"))
+  (asdf:load-system "rhg/probes")
+  (asdf:load-system "rhg/observer"))
 
 (defparameter *columns* '(:mode :arm :seed :stimulus :status :stimulus-result :attempts :response
                           :first-response-attempt :reaction-commits :signals :match-checks :vm-instructions))
@@ -17,10 +19,57 @@
                           (integer value))))
   (finish-output stream))
 
+(defun relay-column-names (columns)
+  (mapcar (lambda (column)
+            (substitute #\_ #\- (string-downcase (symbol-name column))))
+          columns))
+
 (defun emit-relay-header (columns &optional (stream *standard-output*))
-  (format stream "~{~A~^,~}~%" (mapcar (lambda (column)
-                                     (substitute #\_ #\- (string-downcase (symbol-name column))))
-                                   columns)))
+  (format stream "~{~A~^,~}~%" (relay-column-names columns)))
+
+(defun relay-csv-choice (text choices)
+  (or (find text choices :key #'symbol-name :test #'string-equal)
+      (error "Unexpected relay CSV value ~S." text)))
+
+(defun relay-csv-integer (text)
+  (unless (string= text "NA") (parse-integer text)))
+
+(defun read-relay-response-rows (pathname)
+  (with-open-file (stream pathname)
+    (flet ((fields (line) (uiop:split-string line :separator '(#\,))))
+      (let ((header (read-line stream nil)))
+        (unless (and header (equal (fields header) (relay-column-names *columns*)))
+          (error "Expected the CSV header from f18-relay.lisp run.")))
+      (loop for line = (read-line stream nil) while line
+            for values = (fields line)
+            collect (progn
+                      (unless (= (length values) (length *columns*))
+                        (error "Incomplete relay CSV row ~S." line))
+                      (destructuring-bind (mode arm seed stimulus status payment attempts response latency
+                                           &rest counters) values
+                        (declare (ignore counters))
+                        (list :mode (relay-csv-choice mode '(:isolated :in-situ))
+                              :arm (relay-csv-choice arm '(:intact :partitioned :sham))
+                              :seed (parse-integer seed)
+                              :stimulus (relay-csv-choice stimulus '(:none :pulse))
+                              :status (relay-csv-choice status
+                                                       '(:complete :target-lost :stimulus-rejected :failed :unstarted))
+                              :stimulus-result (cond ((string= payment "NA") nil)
+                                                     ((string= payment "commit-ok") :commit-ok)
+                                                     (t payment))
+                              :attempts (relay-csv-integer attempts)
+                              :response (relay-csv-integer response)
+                              :first-response-attempt (relay-csv-integer latency))))))))
+
+(defun classify-relay-response (pathname discovery confirmation horizon)
+  (flet ((parse-seeds (text)
+           (mapcar #'parse-integer (uiop:split-string text :separator '(#\,)))))
+    (let ((report (rhg.observer:score-relay-response (read-relay-response-rows pathname)
+                                                     (parse-seeds discovery) (parse-seeds confirmation)
+                                                     (parse-integer horizon))))
+      (with-standard-io-syntax
+        (write report :pretty nil)
+        (terpri)))))
 
 (defun run-fixture-panel (checkpoint controls)
   (let* ((source (rhg.engine:restore-world checkpoint))
@@ -79,18 +128,20 @@
                                 :available (rhg.probes:probe-work-remaining budget)))))))
       (close work))))
 
-(destructuring-bind (command checkpoint &optional work-path) (uiop:command-line-arguments)
-  (cond ((and (null work-path) (member command '("prepare" "prepare-controls" "prepare-native") :test #'equal))
-         (when (probe-file checkpoint) (error "Choose a fresh fixture checkpoint path."))
+(destructuring-bind (command pathname &rest options) (uiop:command-line-arguments)
+  (cond ((and (null options) (member command '("prepare" "prepare-controls" "prepare-native") :test #'equal))
+         (when (probe-file pathname) (error "Choose a fresh fixture checkpoint path."))
          (rhg.engine:checkpoint-world
           (rhg.probes:make-f18-fixture :matched-controls (equal command "prepare-controls")
-                                      :native-readouts (equal command "prepare-native")) checkpoint))
-        ((and (null work-path) (member command '("run" "run-controls") :test #'equal))
-         (run-fixture-panel checkpoint (equal command "run-controls")))
-        ((and (null work-path) (equal command "run-structure"))
-         (run-structure-panel checkpoint))
-        ((and (null work-path) (equal command "run-native"))
-         (run-native-panel checkpoint))
-        ((and work-path (equal command "run-work"))
-         (run-work-panel checkpoint work-path))
-        (t (error "Use prepare, run, prepare-controls, run-controls, run-structure, prepare-native, or run-native with a fixture checkpoint path, or run-work CHECKPOINT WORK-CSV."))))
+                                      :native-readouts (equal command "prepare-native")) pathname))
+        ((and (null options) (member command '("run" "run-controls") :test #'equal))
+         (run-fixture-panel pathname (equal command "run-controls")))
+        ((and (null options) (equal command "run-structure"))
+         (run-structure-panel pathname))
+        ((and (null options) (equal command "run-native"))
+         (run-native-panel pathname))
+        ((and (= (length options) 1) (equal command "run-work"))
+         (run-work-panel pathname (first options)))
+        ((and (= (length options) 3) (equal command "classify-response"))
+         (apply #'classify-relay-response pathname options))
+        (t (error "Use prepare, run, prepare-controls, run-controls, run-structure, prepare-native, or run-native with CHECKPOINT. Other commands are run-work CHECKPOINT WORK-CSV and classify-response PANEL-CSV DISCOVERY-SEEDS CONFIRMATION-SEEDS ATTEMPTS."))))

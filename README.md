@@ -80,6 +80,8 @@ sbcl --noinform --script scripts/rhg.lisp report --run runs/E05/example
 
 The M7 relay calibration runs isolated and in-situ probes against a saved fixture checkpoint in a separate process. It compares an intact relay, a direction-specific partition, and an unused-port sham. [Probe commands and holdout protocol](docs/relay-probe-protocol.md) · [Calibration results](docs/relay-probe-results.md)
 
+Score a saved relay panel for a repeatable response class across disjoint seed blocks. [Response scoring command and coverage](docs/relay-response.md)
+
 The extended relay fixture adds a binding shuffle, a relevant-rule ablation, and a randomly selected size-matched ablation. [Extended control protocol](docs/relay-controls-protocol.md) · [Holdout results](docs/relay-controls-results.md)
 
 The structural relay panel releases the outer shell with its measured ports preserved, cuts the bridge in a separate arm, and probes the two child branches in independent arenas. [Structural control protocol](docs/relay-structure-protocol.md) · [Holdout results](docs/relay-structure-results.md)
