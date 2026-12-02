@@ -1,0 +1,58 @@
+(require :asdf)
+
+(defparameter *root*
+  (uiop:pathname-parent-directory-pathname (uiop:pathname-directory-pathname *load-truename*)))
+(asdf:load-asd (merge-pathnames "rhg.asd" *root*))
+(asdf:load-system "rhg/experiments")
+
+(defconstant +terminal-attempt+ 106496)
+
+(defun audit-report (sample baseline expected-matter expected-tokens)
+  (let ((target (getf sample :attempt))
+        (recycled 0))
+    (loop while (< (rhg.engine:world-attempt-clock baseline) target)
+          do (incf recycled (nth-value 4 (rhg.engine:step-world baseline))))
+    (when (getf sample :interval-attempts)
+      (assert (= recycled (getf sample :recycled-energy))))
+    (assert (= expected-matter (getf sample :total-matter)))
+    (assert (= expected-tokens (getf sample :total-energy)))
+    (assert (<= (getf sample :active-anchors) (getf sample :anchor-population)))
+    (assert (equal (multiple-value-list (rhg.engine:physical-inventory baseline))
+                   (mapcar (lambda (key) (getf sample key)) '(:primitives :edges :shells :bindings))))))
+
+(defun run-cell (profile directory)
+  (let* ((config (rhg.config:read-config (merge-pathnames (format nil "configs/~A.sexp" profile) *root*)))
+         (observed (rhg.engine:make-world config))
+         (baseline (rhg.engine:make-world config))
+         (matter (rhg.engine::ledger-matter (rhg.engine::world-ledger baseline)))
+         (tokens (rhg.engine::ledger-tokens (rhg.engine::world-ledger baseline)))
+         (path (merge-pathnames (format nil "~A.sexp" profile) directory))
+         (samples nil))
+    (assert (= 101 (rhg.config:config-seed config)))
+    (ensure-directories-exist path)
+    (with-open-file (reports path :direction :output :if-exists :error)
+      (rhg.experiments:run-telemetry
+       observed +terminal-attempt+
+       (lambda (sample)
+         (audit-report sample baseline matter tokens)
+         (rhg.engine:validate-world observed)
+         (rhg.engine:validate-world baseline)
+         (assert (equal (rhg.engine::snapshot-world observed) (rhg.engine::snapshot-world baseline)))
+         (push (getf sample :attempt) samples)
+         (with-standard-io-syntax
+           (write sample :stream reports :pretty nil)
+           (terpri reports)
+           (finish-output reports)))))
+    (assert (equal '(106496 102400 0) samples))
+    (let ((checkpoint (rhg.engine::snapshot-world observed)))
+      (format t "~A,101,106496,3,~D,~16,'0X~%" profile
+              (or (cdr (assoc :commit-ok (rhg.engine:world-outcomes observed))) 0)
+              (rhg.engine::snapshot-checksum checkpoint))
+      (finish-output))))
+
+(destructuring-bind (output) (uiop:command-line-arguments)
+  (let ((path (uiop:ensure-directory-pathname (merge-pathnames output))))
+    (when (probe-file path) (error "The telemetry output directory already exists."))
+    (format t "experiment,seed,attempts,matching_snapshots,commits,terminal_checksum~%")
+    (dolist (profile '("E00" "E01" "E02" "E03" "E04" "E05"))
+      (run-cell profile path))))

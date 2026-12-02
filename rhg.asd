@@ -6,7 +6,8 @@
 
 (asdf:defsystem "rhg/core"
   :components ((:file "src/util/prng")
-               (:file "src/config")))
+               (:file "src/config")
+               (:file "src/snapshot")))
 
 (asdf:defsystem "rhg/engine"
   :depends-on ("rhg/core")
@@ -24,10 +25,19 @@
                (:file "src/physics/epochs")
                (:file "src/physics/upkeep")
                (:file "src/world")
-               (:file "src/checkpoint")))
+               (:file "src/checkpoint")
+               (:file "src/capture")))
+
+(asdf:defsystem "rhg/observer"
+  :depends-on ("rhg/core")
+  :components ((:file "src/observer")))
+
+(asdf:defsystem "rhg/experiments"
+  :depends-on ("rhg/engine" "rhg/observer")
+  :components ((:file "src/telemetry")))
 
 (asdf:defsystem "rhg/cli"
-  :depends-on ("rhg/engine")
+  :depends-on ("rhg/experiments")
   :components ((:file "src/cli")))
 
 (asdf:defsystem "rhg/tests"
@@ -35,7 +45,7 @@
   :serial t
   :components ((:file "tests/m0") (:file "tests/m1") (:file "tests/m2") (:file "tests/upkeep")
                (:file "tests/variation") (:file "tests/decoder") (:file "tests/containment") (:file "tests/interface")
-               (:file "tests/calls") (:file "tests/checkpoint"))
+               (:file "tests/calls") (:file "tests/checkpoint") (:file "tests/observer"))
   :perform (test-op (operation component)
              (declare (ignore operation component))
              (uiop:symbol-call :rhg.tests :run-tests)
@@ -47,4 +57,5 @@
              (uiop:symbol-call :rhg.tests :run-containment-tests)
              (uiop:symbol-call :rhg.tests :run-interface-tests)
              (uiop:symbol-call :rhg.tests :run-call-tests)
-             (uiop:symbol-call :rhg.tests :run-checkpoint-tests)))
+             (uiop:symbol-call :rhg.tests :run-checkpoint-tests)
+             (uiop:symbol-call :rhg.tests :run-observer-tests)))

@@ -17,6 +17,9 @@
   (vm-left +vm-limit+)
   (call-depth 0)
   (calls 0)
+  (boundary-signals 0)
+  (boundary-active 0)
+  (boundary-matter 0)
   (peak-frames 0)
   (active-carriers (make-array +call-depth-limit+ :initial-element nil))
   (vertices (make-tx-layer))
@@ -51,6 +54,9 @@
         (tx-overlay-vm-left overlay) +vm-limit+
         (tx-overlay-call-depth overlay) 0
         (tx-overlay-calls overlay) 0
+        (tx-overlay-boundary-signals overlay) 0
+        (tx-overlay-boundary-active overlay) 0
+        (tx-overlay-boundary-matter overlay) 0
         (tx-overlay-peak-frames overlay) 0))
 
 (defun begin-tx (world payer &key actor anchor scope-path)
@@ -407,6 +413,10 @@
     (dolist (event (nreverse (tx-overlay-ribbon-events overlay)))
       (publish-ribbon-event world event))
     (incf (world-committed-calls world) (tx-overlay-calls overlay))
+    (when *boundary-traffic*
+      (incf (boundary-traffic-signals *boundary-traffic*) (tx-overlay-boundary-signals overlay))
+      (incf (boundary-traffic-paid-active *boundary-traffic*) (tx-overlay-boundary-active overlay))
+      (incf (boundary-traffic-paid-matter *boundary-traffic*) (tx-overlay-boundary-matter overlay)))
     (clear-overlay overlay)
     :commit-ok))
 

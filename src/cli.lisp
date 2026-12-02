@@ -9,7 +9,22 @@
                   ~2Ttest~%~
                   ~2Tvalidate MANIFEST~%~
                   ~2Trun --config MANIFEST [--checkpoint FILE]~%~
-                  ~2Tresume --checkpoint FILE --until ATTEMPTS [--save FILE]~%"))
+                  ~2Tresume --checkpoint FILE --until ATTEMPTS [--save FILE]~%~
+                  ~2Tobserve (--config MANIFEST | --checkpoint FILE) [--until ATTEMPTS]~%"))
+
+(defun observe-simulation (option pathname limit)
+  (multiple-value-bind (world default-limit)
+      (if (equal option "--config")
+          (let ((config (rhg.config:read-config pathname)))
+            (values (rhg.engine:make-world config) (rhg.config:config-max-attempts config)))
+          (let ((restored (rhg.engine:restore-world pathname)))
+            (values restored (rhg.engine:world-attempt-clock restored))))
+    (rhg.experiments:run-telemetry
+     world (if limit (parse-integer limit) default-limit)
+     (lambda (report)
+       (with-standard-io-syntax
+         (write report :pretty nil)
+         (terpri))))))
 
 (defun run-simulation (world experiment attempt-limit checkpoint)
   (let ((attempts (rhg.engine:run-world world attempt-limit)))
@@ -64,6 +79,9 @@
              (when (< limit (rhg.engine:world-attempt-clock world))
                (error "The resume limit precedes the checkpoint."))
              (run-simulation world :resumed limit (fourth extra))))
+          ((and (equal command "observe") (member option '("--config" "--checkpoint") :test #'equal)
+                pathname (or (null extra) (and (= (length extra) 2) (equal (first extra) "--until"))))
+           (observe-simulation option pathname (second extra)))
           ((and (equal command "--help") (null option))
            (print-usage *standard-output*))
           (t

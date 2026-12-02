@@ -1,6 +1,7 @@
 (defpackage #:rhg.engine
   (:use #:cl)
-  (:export #:make-world #:make-flat-world #:step-world #:run-world
+  (:export #:make-world #:make-flat-world #:step-world #:run-world #:capture-world
+           #:make-boundary-traffic #:boundary-traffic-values #:+fast-epoch-attempts+
            #:world-attempt-clock #:world-prng-state #:validate-world
            #:handle-id #:handle-generation #:atom-state #:port-edge
            #:patch-balances #:inventory #:install-ribbon #:ribbon-bytes #:ribbon-version
@@ -89,6 +90,18 @@
 (defstruct (ledger (:constructor make-ledger (matter tokens)))
   (matter 0 :type (integer 0) :read-only t)
   (tokens 0 :type (integer 0) :read-only t))
+
+(defstruct boundary-traffic
+  (signals 0) (paid-active 0) (paid-matter 0) (seeped-active 0) (vented-spent 0))
+
+(defvar *boundary-traffic* nil)
+
+(defun boundary-traffic-values (traffic)
+  (list :signals (boundary-traffic-signals traffic)
+        :paid-active (boundary-traffic-paid-active traffic)
+        :paid-matter (boundary-traffic-paid-matter traffic)
+        :seeped-active (boundary-traffic-seeped-active traffic)
+        :vented-spent (boundary-traffic-vented-spent traffic)))
 
 (defparameter *maintenance-keys*
   #(:payments :misses :root-edges-lost :ribbon-links-lost :bindings-lost :shells-lost :peak-patch-overflow))

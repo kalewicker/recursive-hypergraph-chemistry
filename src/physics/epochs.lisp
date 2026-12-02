@@ -46,7 +46,8 @@
   (dolist (request requests)
     (let ((grant (pore-request-grant request)))
       (decf (patch-active parent) grant)
-      (incf (patch-active (pore-request-pool request)) grant))))
+      (incf (patch-active (pore-request-pool request)) grant)
+      (when *boundary-traffic* (incf (boundary-traffic-seeped-active *boundary-traffic*) grant)))))
 
 (defun run-fast-resource-epoch (world)
   (let ((patches (world-patches world))
@@ -77,7 +78,8 @@
     (dolist (vent vents)
       (destructuring-bind (inner parent amount) vent
         (decf (patch-spent inner) amount)
-        (incf (patch-spent parent) amount)))
+        (incf (patch-spent parent) amount)
+        (when *boundary-traffic* (incf (boundary-traffic-vented-spent *boundary-traffic*) amount))))
     (dolist (parent parents)
       (let ((pores (nreverse (gethash parent requests))))
         (setf (gethash parent requests) pores)

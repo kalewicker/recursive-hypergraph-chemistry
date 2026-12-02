@@ -129,8 +129,13 @@
                 (values (ribbon-attempt world payer self anchor (aref (schedule-candidates schedule) payer))
                         anchor self)))))))
 
-(defun step-world (world)
+(defun step-world (world &key boundary-traffic)
   "Advance one attempt and return outcome, anchor, carrier, path, and recycled U."
+  (check-type boundary-traffic (or null boundary-traffic))
+  (let ((*boundary-traffic* boundary-traffic))
+    (advance-attempt world)))
+
+(defun advance-attempt (world)
   (when (= (world-attempt-clock world) (1- (ash 1 64)))
     (error "Attempt clock is exhausted."))
   (when (and (world-scratch world) (tx-overlay-ticket (world-scratch world)))
