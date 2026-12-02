@@ -34,7 +34,7 @@
   :depends-on ("rhg/core")
   :serial t
   :components ((:file "src/observer") (:file "src/innovation-ancestry") (:file "src/innovation")
-               (:file "src/probe-response")))
+               (:file "src/probe-response") (:file "src/behavior-retention")))
 
 (asdf:defsystem "rhg/experiments"
   :depends-on ("rhg/engine" "rhg/observer" "sb-posix")
@@ -64,7 +64,7 @@
                (:file "tests/variation") (:file "tests/decoder") (:file "tests/containment") (:file "tests/interface")
                (:file "tests/calls") (:file "tests/checkpoint") (:file "tests/observer")
                (:file "tests/report") (:file "tests/probes") (:file "tests/lineage")
-               (:file "tests/innovation") (:file "tests/probe-response"))
+               (:file "tests/innovation") (:file "tests/probe-response") (:file "tests/behavior-retention"))
   :perform (test-op (operation component)
              (declare (ignore operation component))
              (uiop:symbol-call :rhg.tests :run-tests)
@@ -82,4 +82,5 @@
              (uiop:symbol-call :rhg.tests :run-probe-tests)
              (uiop:symbol-call :rhg.tests :run-lineage-tests)
              (uiop:symbol-call :rhg.tests :run-innovation-tests)
-             (uiop:symbol-call :rhg.tests :run-probe-response-tests)))
+             (uiop:symbol-call :rhg.tests :run-probe-response-tests)
+             (uiop:symbol-call :rhg.tests :run-behavior-retention-tests)))

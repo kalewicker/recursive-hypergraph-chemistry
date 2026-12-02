@@ -1,0 +1,44 @@
+# Behavioral novelty and retention
+
+`classify-retention` scores one world's registered F18-style relay evidence. It compares repeatable response classes against the authored baseline roster and their expression on fresh probe seeds exactly 20 upkeep epochs after first confirmed detection. It reads existing trial CSVs.
+
+```sh
+sbcl --noinform --script scripts/f18-relay.lisp classify-retention evidence.sexp
+```
+
+## Evidence manifest
+
+```lisp
+(:schema 1 :probe-attempts 256 :terminal-epoch 30 :terminal-status :complete
+ :baseline
+ ((:id :author-a :assay
+    (:panel "baseline.csv" :discovery-seeds (101 102) :confirmation-seeds (103 104))))
+ :candidates
+ ((:id :candidate-a :first-epoch 8
+   :detection
+   (:panel "detected.csv" :discovery-seeds (201 202) :confirmation-seeds (203 204))
+   :follow-up
+   (:epoch 28 :assay
+    (:panel "retest.csv" :discovery-seeds (301 302) :confirmation-seeds (303 304))))))
+```
+
+Use unique keyword IDs within each roster. Panel paths are relative to the manifest. Use `:panel nil` for an unobserved panel and keep its assigned seeds. Detection and follow-up seed sets must be disjoint. Every panel shares the declared probe horizon and the response scorer's full mode, arm, and stimulus roster. Raw CSVs contain no production checkpoint clock. The manifest supplies the acquisition epoch and seed assignments, so preserve the corresponding checkpoint and probe provenance alongside it. [Panel format and class definition](relay-response.md)
+
+## Counting classes
+
+Detection requires a fully assayed, repeatable and nonquiescent response. An authored class with the same vector excludes novelty. If any authored panel is incomplete, novelty of an unmatched class remains unknown. The route contrast is reported separately so the endpoint can include other repeatable response classes.
+
+A class is counted once. Its due epoch uses the earliest confirmed detection among the registered candidates with that class. Only candidates detected at that epoch can establish its retention. A successful retest reproduces the same class on every assigned intact trial and completes the full panel. A later duplicate has its own reported outcome and leaves the class's due epoch intact.
+
+| Candidate retention outcome | Evidence |
+| --- | --- |
+| `:retained` | The complete retest repeats the response class. |
+| `:not-reproduced` | A completed intact retest trial conflicts with the detected class. |
+| `:lost` | The optional `:loss-epoch` records an observed loss after detection and by the due epoch. A loss entry has no retest CSV. |
+| `:right-censored` | The world completed before the due epoch for a confirmed class. |
+| `:unknown` | Retest evidence is insufficient, including worlds that failed before follow-up. |
+| `:unassessed` | Detection established no eligible class. |
+
+The report includes the authored and candidate rosters, panel coverage, and conservative lower and upper counts over the supplied roster. An unresolved detection earlier than a confirmed class could move that class's due epoch, so the lower count excludes it. Unresolved candidates can increase the upper count, capped by the number of nonquiescent classes outside the known baseline. The point count is available when the bounds agree and the world completed. World outcomes `:failed` and `:unstarted` remain explicit.
+
+The measure checks expression at the registered deadline and incorporates documented earlier losses. It is scoped to the registered candidates and assays. Continuous persistence between observations, dependence on an ancestral edit, and effective functional depth require separate evidence. The evaluator has been checked with synthetic panels for novelty, baseline matches, missing evidence, changed responses, and observed loss. No longitudinal production comparison was performed.

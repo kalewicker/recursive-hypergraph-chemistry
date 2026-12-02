@@ -28,4 +28,4 @@ The route contrast is scored separately. Intact and sham pulses must emit in bot
 
 Reanalysis of the existing 48-cell authored panel recovered `(0 1 0 1)` across the two seed blocks and supported the route contrast. Dropping one intact pulse row kept all 48 planned cells in the denominator and made class confirmation indeterminate. The original CSV was preserved, and the existing `run` command reproduced it byte for byte. [Original probe calibration](relay-probe-results.md)
 
-The seed split reuses an archived calibration panel. The class is specific to these stimuli, readout, and horizon. Novelty against an authored baseline, 20-upkeep-epoch behavioral retention, and effective functional depth remain unassessed.
+The seed split reuses an archived calibration panel. The class is specific to these stimuli, readout, and horizon. This panel contains a single time point. [Scoring behavioral novelty and 20-epoch retests](behavior-retention.md)

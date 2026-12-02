@@ -71,6 +71,27 @@
         (write report :pretty nil)
         (terpri)))))
 
+(defun classify-relay-retention (pathname)
+  (let* ((source (truename pathname))
+         (directory (uiop:pathname-directory-pathname source))
+         (manifest
+           (with-open-file (stream source)
+             (with-standard-io-syntax
+               (let ((*read-eval* nil) (*readtable* (copy-readtable nil)) (eof (gensym)))
+                 (set-macro-character #\# (lambda (input char)
+                                             (declare (ignore input char))
+                                             (error "Dispatch syntax is outside the retention manifest format.")))
+                 (let ((record (read stream nil eof)))
+                   (unless (and (consp record) (eq (read stream nil eof) eof))
+                     (error "Expected one relay retention manifest."))
+                   record)))))
+         (report (rhg.observer:score-relay-retention
+                  manifest (lambda (panel)
+                             (read-relay-response-rows (merge-pathnames panel directory))))))
+    (with-standard-io-syntax
+      (write report :pretty nil)
+      (terpri))))
+
 (defun run-fixture-panel (checkpoint controls)
   (let* ((source (rhg.engine:restore-world checkpoint))
          (columns (if controls
@@ -144,4 +165,6 @@
          (run-work-panel pathname (first options)))
         ((and (= (length options) 3) (equal command "classify-response"))
          (apply #'classify-relay-response pathname options))
-        (t (error "Use prepare, run, prepare-controls, run-controls, run-structure, prepare-native, or run-native with CHECKPOINT. Other commands are run-work CHECKPOINT WORK-CSV and classify-response PANEL-CSV DISCOVERY-SEEDS CONFIRMATION-SEEDS ATTEMPTS."))))
+        ((and (null options) (equal command "classify-retention"))
+         (classify-relay-retention pathname))
+        (t (error "Use prepare, run, prepare-controls, run-controls, run-structure, prepare-native, or run-native with CHECKPOINT.~%Other commands are run-work CHECKPOINT WORK-CSV, classify-response PANEL-CSV DISCOVERY-SEEDS CONFIRMATION-SEEDS ATTEMPTS, and classify-retention MANIFEST."))))

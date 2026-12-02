@@ -82,6 +82,8 @@ The M7 relay calibration runs isolated and in-situ probes against a saved fixtur
 
 Score a saved relay panel for a repeatable response class across disjoint seed blocks. [Response scoring command and coverage](docs/relay-response.md)
 
+Compare registered response classes against an authored baseline and score retests 20 upkeep epochs after detection. [Behavioral retention manifest and outcomes](docs/behavior-retention.md)
+
 The extended relay fixture adds a binding shuffle, a relevant-rule ablation, and a randomly selected size-matched ablation. [Extended control protocol](docs/relay-controls-protocol.md) · [Holdout results](docs/relay-controls-results.md)
 
 The structural relay panel releases the outer shell with its measured ports preserved, cuts the bridge in a separate arm, and probes the two child branches in independent arenas. [Structural control protocol](docs/relay-structure-protocol.md) · [Holdout results](docs/relay-structure-results.md)
