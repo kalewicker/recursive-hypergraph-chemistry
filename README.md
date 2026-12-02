@@ -85,3 +85,5 @@ The extended relay fixture adds a binding shuffle, a relevant-rule ablation, and
 The structural relay panel releases the outer shell with its measured ports preserved, cuts the bridge in a separate arm, and probes the two child branches in independent arenas. [Structural control protocol](docs/relay-structure-protocol.md) · [Holdout results](docs/relay-structure-results.md)
 
 The work calibration measures production and probe execution with the same logical tariff. It reserves the complete structural panel against a quarter of measured production work, then records work and observations separately. [Work meter and calibration protocol](docs/probe-work-protocol.md) · [Calibration results](docs/probe-work-results.md)
+
+The native relay calibration measures paid patch energy flow, neighboring graph persistence, and the diversity of committed local reactions. [Native readout protocol](docs/relay-native-protocol.md) · [Holdout results](docs/relay-native-results.md)
