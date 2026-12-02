@@ -1,5 +1,18 @@
 (in-package #:rhg.engine)
 
+(defun capture-rule-population (world)
+  "Return fresh canonical signatures and carrier locations in stable scope order."
+  (require-lineage-boundary world)
+  (let ((paths (make-hash-table :test #'eq)))
+    (loop for (row parent owner) in (child-scopes world)
+          for carrier = (vertex-carrier row)
+          for ref = (ref-identity (vertex-handle row))
+          for path = (gethash owner paths)
+          for signature = (current-rule-signature world carrier)
+          do (setf (gethash row paths) (append path (list ref)))
+          when signature
+            collect (list :signature signature :record (carrier-identity row) :scope-path path))))
+
 (defun observed-rules (world carrier ribbon-layout-p)
   (let ((executable (executable-carrier-p carrier)))
     (when (or executable ribbon-layout-p)

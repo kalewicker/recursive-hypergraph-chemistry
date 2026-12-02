@@ -1,6 +1,7 @@
 (defpackage #:rhg.observer
   (:use #:cl #:rhg.snapshot)
-  (:export #:observe #:+telemetry-schema+))
+  (:export #:observe #:+telemetry-schema+
+           #:make-innovation-observer #:observe-innovation #:innovation-report))
 
 (in-package #:rhg.observer)
 

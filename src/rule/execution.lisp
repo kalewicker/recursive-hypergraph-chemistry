@@ -194,6 +194,20 @@
               (carrier-program-key carrier) (list version +ribbon-isa+ mode hierarchy interfaces calls)))
       program)))
 
+(defun current-rule-signature (world carrier)
+  "Read the active decoder's signature without affecting its cache or simulation work."
+  (when (executable-carrier-p carrier)
+    (let* ((*work-meter* nil)
+           (bytes (ecase (world-decoder-mode world)
+                    (:strict (walk-ribbon carrier))
+                    (:forgiving (walk-ribbon-prefix carrier))))
+           (decoder (ecase (world-decoder-mode world)
+                      (:strict #'decode-strict-ribbon)
+                      (:forgiving #'decode-forgiving-ribbon))))
+      (observed-signature
+       (funcall decoder bytes (world-hierarchy-p world) (world-interfaces-p world) (world-calls-p world))
+       bytes))))
+
 (defun binder-matches-p (item row)
   (let* ((carrier (vertex-carrier row))
          (bit (rule-instruction-flag item))

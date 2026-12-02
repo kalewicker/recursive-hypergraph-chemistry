@@ -35,8 +35,13 @@
          (payer (tx-overlay-payer overlay))
          (pool (tx-paying-pool world overlay)))
     (assert (available-frame-p overlay self))
-    (let ((row (projected-vertex overlay self)))
-      (note-lineage-ribbon (tx-overlay-lineage overlay) row (tx-overlay-path overlay))
+    (let ((row (projected-vertex overlay self))
+          (trace (tx-overlay-lineage overlay))
+          (path (tx-overlay-path overlay)))
+      (note-lineage-ribbon trace row path)
+      (when (trace-rule-uses-p trace)
+        (note-lineage-rule-use trace (if (zerop depth) :root-frame :call) row path
+                               (observed-signature program (walk-ribbon-prefix (vertex-carrier row)))))
       (setf (aref stack depth) self
             (tx-overlay-actor overlay) (carrier-identity row)
             (tx-overlay-anchor overlay) (ref-identity anchor)

@@ -32,12 +32,14 @@
 
 (asdf:defsystem "rhg/observer"
   :depends-on ("rhg/core")
-  :components ((:file "src/observer")))
+  :serial t
+  :components ((:file "src/observer") (:file "src/innovation")))
 
 (asdf:defsystem "rhg/experiments"
   :depends-on ("rhg/engine" "rhg/observer" "sb-posix")
   :serial t
   :components ((:file "src/telemetry")
+               (:file "src/innovation-replay")
                (:file "src/run-records")
                (:file "src/report")))
 
@@ -60,7 +62,8 @@
   :components ((:file "tests/m0") (:file "tests/m1") (:file "tests/m2") (:file "tests/upkeep")
                (:file "tests/variation") (:file "tests/decoder") (:file "tests/containment") (:file "tests/interface")
                (:file "tests/calls") (:file "tests/checkpoint") (:file "tests/observer")
-               (:file "tests/report") (:file "tests/probes") (:file "tests/lineage"))
+               (:file "tests/report") (:file "tests/probes") (:file "tests/lineage")
+               (:file "tests/innovation"))
   :perform (test-op (operation component)
              (declare (ignore operation component))
              (uiop:symbol-call :rhg.tests :run-tests)
@@ -76,4 +79,5 @@
              (uiop:symbol-call :rhg.tests :run-observer-tests)
              (uiop:symbol-call :rhg.tests :run-report-tests)
              (uiop:symbol-call :rhg.tests :run-probe-tests)
-             (uiop:symbol-call :rhg.tests :run-lineage-tests)))
+             (uiop:symbol-call :rhg.tests :run-lineage-tests)
+             (uiop:symbol-call :rhg.tests :run-innovation-tests)))

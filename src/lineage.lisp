@@ -6,6 +6,7 @@
 (defstruct (lineage (:constructor make-lineage (world events-vector)))
   world
   events-vector
+  rule-uses-p
   (count 0)
   (row-writers (make-hash-table :test #'eq :weakness :key))
   (code-writers (make-hash-table :test #'eq :weakness :key)))
@@ -13,6 +14,7 @@
 (defstruct (lineage-transaction (:constructor make-lineage-transaction (recorder)))
   recorder
   reads
+  rule-uses
   truncated-p
   rows
   carriers)
@@ -51,6 +53,14 @@
            (writer (gethash carrier (lineage-code-writers (lineage-transaction-recorder trace)))))
       (when (and writer (= (car writer) (carrier-version carrier)))
         (note-lineage-read trace (cdr writer) :ribbon (carrier-identity row) path)))))
+
+(defun trace-rule-uses-p (trace)
+  (and trace (lineage-rule-uses-p (lineage-transaction-recorder trace))))
+
+(defun note-lineage-rule-use (trace kind row path signature)
+  (when signature
+    (push (list :kind kind :record (carrier-identity row) :scope-path path :signature signature)
+          (lineage-transaction-rule-uses trace))))
 
 (defun publish-lineage (trace event)
   (let* ((recorder (lineage-transaction-recorder trace))

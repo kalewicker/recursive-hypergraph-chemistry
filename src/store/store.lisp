@@ -1,6 +1,6 @@
 (defpackage #:rhg.engine
   (:use #:cl)
-  (:export #:make-world #:make-flat-world #:step-world #:run-world #:capture-world
+  (:export #:make-world #:make-flat-world #:step-world #:run-world #:capture-world #:capture-rule-population
            #:make-boundary-traffic #:boundary-traffic-values #:+fast-epoch-attempts+
            #:make-patch-activity #:patch-activity-values
            #:+work-schema+ #:make-work-meter #:call-with-work-meter #:work-meter-total #:work-counts #:work-exhausted

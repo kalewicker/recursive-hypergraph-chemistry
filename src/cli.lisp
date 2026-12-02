@@ -13,6 +13,7 @@
                   ~2Tobserve --config MANIFEST [--until ATTEMPTS] [--run DIR]~%~
                   ~2Tobserve --checkpoint FILE [--until ATTEMPTS]~%~
                   ~2Ttrace --checkpoint FILE --until ATTEMPTS~%~
+                  ~2Tinnovation --checkpoint FILE --until ATTEMPTS~%~
                   ~2Treport (--run DIR | --samples FILE)... [--output DIR]~%"))
 
 (defun observe-simulation (option pathname options)
@@ -122,6 +123,12 @@
           ((and (equal command "trace") (equal option "--checkpoint") pathname
                 (= (length extra) 2) (equal (first extra) "--until"))
            (trace-checkpoint pathname (parse-integer (second extra))))
+          ((and (equal command "innovation") (equal option "--checkpoint") pathname
+                (= (length extra) 2) (equal (first extra) "--until"))
+           (rhg.experiments:write-telemetry-record
+            (rhg.experiments:run-innovation (rhg.engine:restore-world pathname)
+                                            (parse-integer (second extra)))
+            *standard-output*))
           ((equal command "report")
            (report-command (rest arguments)))
           ((and (equal command "--help") (null option))

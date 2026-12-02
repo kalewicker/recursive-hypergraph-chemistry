@@ -68,7 +68,7 @@
   (when (and (world-scratch world) (tx-overlay-ticket (world-scratch world)))
     (error "Lineage capture requires a world with no open transaction.")))
 
-(defun call-with-lineage (world function &key (window 256) emit)
+(defun call-with-lineage (world function &key (window 256) emit rule-uses)
   "Call FUNCTION with no arguments and return a recorder for committed transactions.
 EMIT, when supplied, receives a detached event after each completed transaction or step."
   (check-type window (integer 0))
@@ -76,6 +76,7 @@ EMIT, when supplied, receives a detached event after each completed transaction 
   (require-lineage-boundary world)
   (let* ((*lineage* (make-lineage world (make-array window :initial-element nil)))
          (*lineage-emit* emit))
+    (setf (lineage-rule-uses-p *lineage*) rule-uses)
     (unwind-protect
          (progn (funcall function)
                 (require-lineage-boundary world)
@@ -442,19 +443,22 @@ EMIT, when supplied, receives a detached event after each completed transaction 
                 for row = (gethash id (tx-layer-rows vertices))
                 when row collect row))
     (copy-tree
-     (list :type :lineage-event :schema +lineage-schema+ :id nil
-           :attempt (world-attempt-clock world) :fast-epoch (world-fast-epoch world)
-           :upkeep-epoch (world-upkeep-epoch world) :payer (tx-overlay-payer overlay)
-           :scope-path (tx-overlay-path overlay) :actor actor :anchor (tx-overlay-anchor overlay)
-           :origin (if actor :endogenous :fixture)
-           :dependencies (reverse (lineage-transaction-reads trace))
-           :dependencies-truncated (lineage-transaction-truncated-p trace)
-           :vertex-effects (lineage-effects vertices (scope-vertices scope)
-                                            vertex-ids #'lineage-vertex-value)
-           :edge-effects (lineage-effects (tx-overlay-edges overlay) (scope-edges scope)
-                                          edge-ids #'lineage-edge-value)
-           :staged-pool-delta (lineage-pool-delta overlay)
-           :structural-ancestry (reverse (tx-overlay-ribbon-events overlay))))))
+     (append
+      (list :type :lineage-event :schema +lineage-schema+ :id nil
+            :attempt (world-attempt-clock world) :fast-epoch (world-fast-epoch world)
+            :upkeep-epoch (world-upkeep-epoch world) :payer (tx-overlay-payer overlay)
+            :scope-path (tx-overlay-path overlay) :actor actor :anchor (tx-overlay-anchor overlay)
+            :origin (if actor :endogenous :fixture)
+            :dependencies (reverse (lineage-transaction-reads trace))
+            :dependencies-truncated (lineage-transaction-truncated-p trace)
+            :vertex-effects (lineage-effects vertices (scope-vertices scope)
+                                             vertex-ids #'lineage-vertex-value)
+            :edge-effects (lineage-effects (tx-overlay-edges overlay) (scope-edges scope)
+                                           edge-ids #'lineage-edge-value)
+            :staged-pool-delta (lineage-pool-delta overlay)
+            :structural-ancestry (reverse (tx-overlay-ribbon-events overlay)))
+      (when (trace-rule-uses-p trace)
+        (list :rule-uses (reverse (lineage-transaction-rule-uses trace))))))))
 
 (defun commit-tx (tx)
   (let ((world (transaction-world tx))

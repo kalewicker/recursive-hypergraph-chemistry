@@ -1,6 +1,6 @@
 (defpackage #:rhg.experiments
   (:use #:cl)
-  (:export #:run-telemetry #:write-telemetry-record #:record-telemetry-run
+  (:export #:run-telemetry #:run-innovation #:write-telemetry-record #:record-telemetry-run
            #:write-telemetry-report #:+telemetry-fast-epochs+))
 
 (in-package #:rhg.experiments)

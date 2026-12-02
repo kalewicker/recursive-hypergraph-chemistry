@@ -93,3 +93,9 @@ Replay a checkpoint with transaction lineage enabled to see how writes to vertex
 ```sh
 sbcl --noinform --script scripts/rhg.lisp trace --checkpoint e01.sexp --until 32768
 ```
+
+The innovation report follows canonical rule signatures through checkpoint replay. It records first appearance, committed use, and persistence across upkeep epochs. [Retention definitions and report schema](docs/innovation.md)
+
+```sh
+sbcl --noinform --script scripts/rhg.lisp innovation --checkpoint e01.sexp --until 32768
+```

@@ -198,6 +198,10 @@
                      (cursor (nth (mod role (length refs)) refs))
                      (bytes (coerce (subseq source-bytes start end) 'list)))
                 (ribbon-insert (carrier-scope copy) cursor bytes)
+                (let ((trace (tx-overlay-lineage overlay)))
+                  (when (trace-rule-uses-p trace)
+                    (note-lineage-rule-use trace :copy-slice source-row (tx-overlay-path overlay)
+                                           (current-rule-signature world donor))))
                 (stage-carrier-edit world overlay target-row copy edits :copy-slice
                                     (list :selector (ref-identity selector) :start start :length count
                                           :after (mod role (length refs)))

@@ -27,6 +27,8 @@ The Lisp API `rhg.engine:call-with-lineage` runs a zero-argument function and re
 
 Supply `:emit` to receive a detached event as each transaction or simulation step completes. The CLI uses `:window 0` and a sink to save the full stream without holding a ring. A sink error stops the replay with the current step's outcome and epoch updates already applied. Keep the sink read-only with respect to simulation state.
 
+Supply `:rule-uses t` to include `:rule-uses` in each event. It records the canonical signatures and versioned locations of the root frame, nested calls, and executable splice donors encountered in that successful transaction. [Retained rule novelty](innovation.md)
+
 ## Verification
 
 The authored generator fixture exercises an edit to a latent rule, the resulting rule's edit to a downstream rule, and execution of that downstream version after an aborted splice. Tests also cover slot reuse, pool and edge effects, the window boundary, and sink failure. The scheduled E03 replay compares canonical world state with tracing enabled and disabled and checks that repeated captures retain the same events.
