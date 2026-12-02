@@ -162,6 +162,12 @@
            (values (projected-pool overlay (location-parent-pool world (tx-overlay-owner-row overlay)
                                                                 (tx-overlay-parent-owner overlay))) t)))))
 
+(defun record-patch-transfer (world overlay source target energy)
+  (let* ((watched (aref (world-patches world) (patch-activity-patch *patch-activity*)))
+         (projected (gethash watched (tx-overlay-pools overlay))))
+    (cond ((eq projected target) (incf (tx-overlay-patch-paid-in overlay) energy))
+          ((eq projected source) (incf (tx-overlay-patch-paid-out overlay) energy)))))
+
 (defun tx-transfer (tx ref port currency flag)
   "Transfer active energy or inactive matter across one local connection."
   (check-type flag bit)
@@ -183,6 +189,9 @@
             (incf (patch-active target) energy)
             (decf (patch-matter source) matter)
             (incf (patch-matter target) matter)
+            (when (and *patch-activity* (plusp energy))
+              (charge-work :readouts)
+              (record-patch-transfer world overlay source target energy))
             (when (and *boundary-traffic* boundary-p)
               (incf (tx-overlay-boundary-active overlay) energy)
               (incf (tx-overlay-boundary-matter overlay) matter))

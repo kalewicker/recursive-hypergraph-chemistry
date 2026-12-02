@@ -23,12 +23,15 @@
 
 (defun f18-spec (world)
   "Resolve the fixture's nominated shell and its first (nested) resident."
-  (let* ((outer (find-if (lambda (ref) (zerop (rhg.engine::vertex-patch (rhg.engine::vertex-at world ref))))
-                         (rhg.engine:scope-children world nil)))
-         (inner (rhg.engine:scope-binding world (list outer) 0)))
-    (make-relay-spec :candidate (list (rhg.engine::ref-identity outer))
-                     :cut-path (list (rhg.engine::ref-identity inner))
-                     :attempts 256)))
+  (loop for ref in (rhg.engine:scope-children world nil)
+        for row = (rhg.engine::vertex-at world ref)
+        for inner = (and (zerop (rhg.engine::vertex-patch row)) (rhg.engine::vertex-carrier row)
+                         (rhg.engine:scope-binding world (list ref) 0))
+        when (and inner (rhg.engine::owner-at-path world (list ref inner)))
+          do (return (make-relay-spec :candidate (list (rhg.engine::ref-identity ref))
+                                     :cut-path (list (rhg.engine::ref-identity inner))
+                                     :attempts 256))
+        finally (error "Expected the authored relay shell in patch zero.")))
 
 (defun f18-control-spec (world)
   (let* ((spec (f18-spec world))
@@ -65,17 +68,24 @@
         (fixture-edit world path (lambda (tx) (rhg.engine:tx-unbind tx 7)))
         inner)))
 
-(defun make-f18-fixture (&key matched-controls)
+(defun make-f18-fixture (&key matched-controls native-readouts)
   "Author a two-level relay through paid graph edits, with unrelated native activity."
   (let* ((world (rhg.engine:make-flat-world
                  :width 4 :height 1 :hierarchy t :interfaces t :interior-contacts 8
-                 :reserves (list (list 0 (if matched-controls 300 220) 2300 0) '(2 60 1000 0))))
+                 :reserves (append (list (list 0 (+ (if matched-controls 300 220) (if native-readouts 40 0))
+                                               2300 0)
+                                         '(2 60 1000 0))
+                                   (when native-readouts (list '(1 16 40 0))))))
          (receiver (fixture-edit world nil (lambda (tx) (rhg.engine:tx-new-atom tx 0))))
          (sibling (fixture-edit world nil (lambda (tx) (rhg.engine:tx-new-atom tx 0))))
          (inner-rule (rhg.engine:install-ribbon world 0 (relay-bytes #x4C 1 2)))
          (bridge (rhg.engine:install-ribbon world 0 (relay-bytes #x0C 1 1)))
          (input-rule (rhg.engine:install-ribbon world 0 (relay-bytes #x0C 0 0)))
-         (output-rule (rhg.engine:install-ribbon world 0 (relay-bytes #x4C 1 2)))
+         (output-rule (rhg.engine:install-ribbon
+                       world 0 (if native-readouts
+                                   (rhg.engine::token-vector #x41 #x47 #x25 #x2D #x4C #x25
+                                                             #x19 #x25 #x2E #x57 #x25 #x2E #x18 #x25 #x2D)
+                                   (relay-bytes #x4C 1 2))))
          (inner (fixture-inner-shell world receiver inner-rule matched-controls))
          (inside (rhg.engine:scope-binding world (list inner) 0)))
     (fixture-edit world (list inner) (lambda (tx) (rhg.engine:tx-bind tx 1 inside 2 0)))
@@ -104,5 +114,13 @@
             (fixture-edit world outer-path (lambda (tx) (rhg.engine:tx-transfer tx local-inner 0 :energy 1)))))))
     (fixture-edit world nil (lambda (tx) (rhg.engine:tx-new-atom tx 0)) 2)
     (rhg.engine:install-ribbon world 2 (rhg.engine::token-vector #x41 #x4C #x25 #x10 #x25))
+    (when native-readouts
+      (let* ((outer (first (resolve-path world (relay-spec-candidate (f18-spec world)))))
+             (neighbor (fixture-edit world nil (lambda (tx) (rhg.engine:tx-new-atom tx 0)) 1)))
+        (fixture-edit world nil (lambda (tx) (rhg.engine:tx-add-edge tx (list outer 1) (list neighbor 0))))
+        ;; Once the output arrives, the exterior reaction removes the neighboring edge and clears the mailbox.
+        (rhg.engine:install-ribbon world 0
+          (rhg.engine::token-vector #x41 #x47 #x25 #x2D #x0C #x25 #x4A #x25 #x2D
+                                    #x16 #x25 #x2D #x18 #x25 #x2D))))
     (rhg.engine:validate-world world)
     world))

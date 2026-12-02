@@ -9,6 +9,26 @@
 
 (defconstant +ribbon-isa+ 2)
 
+(defun observed-instruction (instruction)
+  (let ((operands (rule-instruction-operands instruction)))
+    (list* (logior (rule-instruction-opcode instruction) (ash (rule-instruction-flag instruction) 6))
+           (length operands) (copy-list operands))))
+
+(defun byte-list< (a b)
+  (loop for x in a for y in b
+        unless (= x y) do (return-from byte-list< (< x y)))
+  (< (length a) (length b)))
+
+(defun observed-signature (program bytes)
+  (when program
+    (let* ((binders (mapcar #'observed-instruction (ribbon-program-binders program)))
+           (tests (sort (mapcar #'observed-instruction (ribbon-program-tests program)) #'byte-list<))
+           (encoding (append (list +ribbon-isa+ (ldb (byte 1 6) (aref bytes 0)) (length binders))
+                             (loop for binder in binders append binder)
+                             (list (length tests)) (loop for test in tests append test)
+                             (coerce (ribbon-program-code program) 'list))))
+      (cons (rhg.util:fnv1a-64-bytes (coerce encoding '(vector rhg.util:u8))) encoding))))
+
 (defun compile-actions (instructions)
   ;; Each action stores a packed opcode, an operand count, and its operands.
   (let ((bytes (make-array (loop for item in instructions

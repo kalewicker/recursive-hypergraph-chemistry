@@ -2,7 +2,8 @@
   (:use #:cl)
   (:export #:make-relay-spec #:run-relay-panel #:make-f18-fixture #:f18-spec #:f18-control-spec
            #:run-relay-structure-panel #:make-probe-budget #:probe-work-remaining
-           #:make-structure-work-limits #:measure-production-work #:run-metered-structure-panel))
+           #:make-structure-work-limits #:measure-production-work #:run-metered-structure-panel
+           #:run-native-relay-panel))
 
 (in-package #:rhg.probes)
 
@@ -201,7 +202,8 @@
         (rhg.engine:validate-world world)
         (values world candidate ablated)))))
 
-(defun measure-relay (world mode arm seed stimulus steps parent input input-port output output-port &optional ablated)
+(defun measure-relay (world mode arm seed stimulus steps parent input input-port output output-port
+                      &key ablated patch-activity)
   (flet ((output-live-p ()
            (and (or (null parent) (rhg.engine::owner-at-path world parent))
                 (rhg.engine::scope-vertex (rhg.engine::scope-at-path world parent) output))))
@@ -215,7 +217,8 @@
            (commits 0)
            (hit nil))
       (loop for step from 1 to steps
-            do (when (eq :commit-ok (rhg.engine:step-world world :boundary-traffic traffic)) (incf commits))
+            do (when (eq :commit-ok (rhg.engine:step-world world :boundary-traffic traffic :patch-activity patch-activity))
+                 (incf commits))
                (rhg.engine::charge-work :readouts (+ 1 (length parent)))
                (when (and (null hit)
                           (output-live-p)
@@ -238,7 +241,7 @@
   (multiple-value-bind (world candidate ablated) (prepare-relay-cell source image spec mode arm seed)
     (let ((ref (car (last candidate))))
       (measure-relay world mode arm seed stimulus (relay-spec-attempts spec) (butlast candidate)
-                     ref (relay-spec-input-port spec) ref (relay-spec-output-port spec) ablated))))
+                     ref (relay-spec-input-port spec) ref (relay-spec-output-port spec) :ablated ablated))))
 
 (defun validate-probe-seeds (seeds)
   (unless (and seeds (every (lambda (seed) (typep seed 'rhg.util:u64)) seeds)

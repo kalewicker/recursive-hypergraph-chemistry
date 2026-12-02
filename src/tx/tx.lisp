@@ -20,6 +20,8 @@
   (boundary-signals 0)
   (boundary-active 0)
   (boundary-matter 0)
+  (patch-paid-in 0)
+  (patch-paid-out 0)
   (peak-frames 0)
   (active-carriers (make-array +call-depth-limit+ :initial-element nil))
   (vertices (make-tx-layer))
@@ -57,6 +59,8 @@
         (tx-overlay-boundary-signals overlay) 0
         (tx-overlay-boundary-active overlay) 0
         (tx-overlay-boundary-matter overlay) 0
+        (tx-overlay-patch-paid-in overlay) 0
+        (tx-overlay-patch-paid-out overlay) 0
         (tx-overlay-peak-frames overlay) 0))
 
 (defun begin-tx (world payer &key actor anchor scope-path)
@@ -422,6 +426,9 @@
       (incf (boundary-traffic-signals *boundary-traffic*) (tx-overlay-boundary-signals overlay))
       (incf (boundary-traffic-paid-active *boundary-traffic*) (tx-overlay-boundary-active overlay))
       (incf (boundary-traffic-paid-matter *boundary-traffic*) (tx-overlay-boundary-matter overlay)))
+    (when *patch-activity*
+      (incf (patch-activity-paid-in *patch-activity*) (tx-overlay-patch-paid-in overlay))
+      (incf (patch-activity-paid-out *patch-activity*) (tx-overlay-patch-paid-out overlay)))
     (clear-overlay overlay)
     :commit-ok))
 

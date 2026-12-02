@@ -42,6 +42,14 @@
     (rhg.probes:run-relay-structure-panel checkpoint spec '(113 114 115 116) 32768
                                            (lambda (cell) (emit-relay-cell cell columns)))))
 
+(defun run-native-panel (checkpoint)
+  (let ((columns (append *columns* '(:patch :paid-in :paid-out :recycled :local-commits :local-rule-diversity
+                                     :opening-active :closing-active :opening-vertices :closing-vertices
+                                     :retained-vertices :opening-edges :closing-edges :retained-edges))))
+    (emit-relay-header columns)
+    (rhg.probes:run-native-relay-panel checkpoint '(118 119 120 121) 12288
+                                      (lambda (cell) (emit-relay-cell cell columns)))))
+
 (defun run-work-panel (checkpoint work-path)
   (let* ((work (open work-path :direction :output :if-exists :error))
          (columns (append *columns* '(:opening-matter :opening-active :opening-spent :reference-attempts)))
@@ -72,14 +80,17 @@
       (close work))))
 
 (destructuring-bind (command checkpoint &optional work-path) (uiop:command-line-arguments)
-  (cond ((and (null work-path) (member command '("prepare" "prepare-controls") :test #'equal))
+  (cond ((and (null work-path) (member command '("prepare" "prepare-controls" "prepare-native") :test #'equal))
          (when (probe-file checkpoint) (error "Choose a fresh fixture checkpoint path."))
          (rhg.engine:checkpoint-world
-          (rhg.probes:make-f18-fixture :matched-controls (equal command "prepare-controls")) checkpoint))
+          (rhg.probes:make-f18-fixture :matched-controls (equal command "prepare-controls")
+                                      :native-readouts (equal command "prepare-native")) checkpoint))
         ((and (null work-path) (member command '("run" "run-controls") :test #'equal))
          (run-fixture-panel checkpoint (equal command "run-controls")))
         ((and (null work-path) (equal command "run-structure"))
          (run-structure-panel checkpoint))
+        ((and (null work-path) (equal command "run-native"))
+         (run-native-panel checkpoint))
         ((and work-path (equal command "run-work"))
          (run-work-panel checkpoint work-path))
-        (t (error "Use prepare, run, prepare-controls, run-controls, or run-structure with a fixture checkpoint path, or run-work CHECKPOINT WORK-CSV."))))
+        (t (error "Use prepare, run, prepare-controls, run-controls, run-structure, prepare-native, or run-native with a fixture checkpoint path, or run-work CHECKPOINT WORK-CSV."))))

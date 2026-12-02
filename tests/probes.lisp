@@ -249,12 +249,86 @@
             (assert (= spent (reduce #'+ jobs :key (lambda (record) (getf record :work))))))
           (assert (= (- reserved spent) (rhg.probes:probe-work-remaining budget))))))))
 
+(defun test-patch-activity-transfer-rollback ()
+  (let* ((world (rhg.engine:make-flat-world :width 4 :height 1 :reserves
+                                            '((0 40 100 0) (1 40 100 0) (2 40 100 0) (3 40 100 0))))
+         (refs (loop for patch below 4 collect (fixture-atom world patch 0)))
+         (activity (rhg.engine:make-patch-activity 0)))
+    (destructuring-bind (a b c d) refs
+      (fixture-bond world 0 (list a 0) (list b 0))
+      (fixture-bond world 2 (list c 0) (list d 0))
+      (let ((rhg.engine::*patch-activity* activity))
+        (assert (eq :commit-ok (iface-tx world nil (lambda (tx) (rhg.engine:tx-transfer tx a 0 :energy 0)) 0)))
+        (assert (eq :commit-ok (iface-tx world nil (lambda (tx) (rhg.engine:tx-transfer tx b 0 :energy 1)) 1)))
+        (assert (eq :commit-ok (iface-tx world nil (lambda (tx) (rhg.engine:tx-transfer tx c 0 :energy 1)) 2)))
+        (assert (eq :stale-handle
+                    (iface-tx world nil
+                      (lambda (tx)
+                        (assert (eq :staged (rhg.engine:tx-transfer tx a 0 :energy 0)))
+                        (rhg.engine:tx-flip tx nil)) 0))))
+      (assert (equal '(:paid-in 32 :paid-out 8 :recycled 0 :local-commits 0 :local-rule-diversity 0)
+                     (rhg.engine:patch-activity-values activity))))
+    (let ((patches (rhg.engine::world-patches world)))
+      (setf (rhg.engine::patch-source-rate (aref patches 0)) 3
+            (rhg.engine::patch-source-rate (aref patches 1)) 5)
+      (rhg.engine:run-world world 4095)
+      (assert (= 8 (nth-value 4 (rhg.engine:step-world world :patch-activity activity))))
+      (assert (= 3 (getf (rhg.engine:patch-activity-values activity) :recycled))))
+    (assert (rhg.engine:validate-world world))))
+
+(defun test-neighborhood-edge-generation ()
+  (let* ((world (rhg.engine:make-flat-world :width 1 :height 1 :reserves '((0 35 120 0))))
+         (a (fixture-atom world 0 0)) (b (fixture-atom world 0 0))
+         (edge (fixture-bond world 0 (list a 0) (list b 0))))
+    (multiple-value-bind (before before-edges) (rhg.probes::neighborhood-graph world '(0))
+      (assert (eq :commit-ok (iface-tx world nil (lambda (tx) (rhg.engine:tx-delete-edge tx a 0)))))
+      (let ((replacement (fixture-bond world 0 (list a 0) (list b 0))))
+        (assert (= (rhg.engine:handle-id edge) (rhg.engine:handle-id replacement)))
+        (assert (< (rhg.engine:handle-generation edge) (rhg.engine:handle-generation replacement))))
+      (multiple-value-bind (after after-edges) (rhg.probes::neighborhood-graph world '(0))
+        (assert (= 2 (rhg.probes::retained-neighborhood-count before after)))
+        (assert (= 1 (hash-table-count before-edges) (hash-table-count after-edges)))
+        (assert (= 0 (rhg.probes::retained-neighborhood-count before-edges after-edges)))))))
+
+(defun test-native-relay-readouts ()
+  (let* ((source (rhg.probes:make-f18-fixture :native-readouts t))
+         (image (rhg.engine::snapshot-world source))
+         (spec (rhg.probes:f18-spec source))
+         (meter (rhg.engine:make-work-meter))
+         (rows nil))
+    (setf (rhg.probes::relay-spec-attempts spec) 512)
+    (uiop:with-temporary-file (:pathname checkpoint)
+      :close-stream
+      (rhg.engine:checkpoint-world source checkpoint)
+      (let ((before (uiop:read-file-string checkpoint)))
+        (assert (= 3072 (rhg.engine:call-with-work-meter meter
+                          (lambda () (rhg.probes:run-native-relay-panel checkpoint '(101) 3072
+                                                                      (lambda (row) (push row rows)))))))
+        (assert (string= before (uiop:read-file-string checkpoint)))))
+    (assert (plusp (getf (rhg.engine:work-counts meter) :readouts)))
+    (assert (= 6 (length rows)))
+    (dolist (row rows)
+      (let* ((arm (getf row :arm))
+             (stimulus (getf row :stimulus))
+             (pulse (eq stimulus :pulse))
+             (response (and pulse (not (eq arm :partitioned))))
+             (plain (rhg.probes::relay-cell source image spec :in-situ arm 101 stimulus)))
+        (assert (equal plain (subseq row 0 (length plain))))
+        (assert (> (getf row :reaction-commits) (getf row :local-commits)))
+        (assert (= (if response 8 0) (getf row :paid-in)))
+        (assert (= (if response 5 (if pulse 1 0)) (getf row :local-rule-diversity)))
+        (assert (= (if response 0 1) (getf row :retained-edges)))
+        (assert (= 3 (getf row :retained-vertices)))))
+    (assert (equal image (rhg.engine::snapshot-world source)))))
+
 (defun run-probe-tests ()
   (dolist (test '(test-probe-forks-and-matched-interventions test-f18-relay-calibration
                   test-probe-panel-admission test-probe-shuffle-and-ablation-invariants
                   test-probe-extended-controls test-probe-rejects-unmatched-ablation
                   test-relay-flattening-ports-and-stock test-relay-independent-child-panel
-                  test-work-meter-replay test-metered-probe-admission-and-exhaustion))
+                  test-work-meter-replay test-metered-probe-admission-and-exhaustion
+                  test-patch-activity-transfer-rollback test-neighborhood-edge-generation
+                  test-native-relay-readouts))
     (funcall test)
     (format t "~A passed.~%" test))
-  (format t "M7 relay probe calibration: 10 checks passed.~%"))
+  (format t "M7 relay probe calibration: 13 checks passed.~%"))

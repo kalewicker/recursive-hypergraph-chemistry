@@ -50,7 +50,8 @@
   :components ((:file "src/probes")
                (:file "src/relay-fixture")
                (:file "src/relay-structure")
-               (:file "src/probe-budget")))
+               (:file "src/probe-budget")
+               (:file "src/relay-native")))
 
 (asdf:defsystem "rhg/tests"
   :depends-on ("rhg/cli" "rhg/probes")

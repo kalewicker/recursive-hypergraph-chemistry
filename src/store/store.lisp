@@ -2,6 +2,7 @@
   (:use #:cl)
   (:export #:make-world #:make-flat-world #:step-world #:run-world #:capture-world
            #:make-boundary-traffic #:boundary-traffic-values #:+fast-epoch-attempts+
+           #:make-patch-activity #:patch-activity-values
            #:+work-schema+ #:make-work-meter #:call-with-work-meter #:work-meter-total #:work-counts #:work-exhausted
            #:world-attempt-clock #:world-prng-state #:validate-world
            #:handle-id #:handle-generation #:atom-state #:port-edge
@@ -96,6 +97,18 @@
   (signals 0) (paid-active 0) (paid-matter 0) (seeped-active 0) (vented-spent 0))
 
 (defvar *boundary-traffic* nil)
+
+(defstruct (patch-activity (:constructor make-patch-activity (patch)))
+  (patch 0 :type (integer 0) :read-only t)
+  (paid-in 0) (paid-out 0) (recycled 0) (commits 0)
+  (signatures (make-hash-table :test #'equal) :read-only t))
+
+(defvar *patch-activity* nil)
+
+(defun patch-activity-values (activity)
+  (list :paid-in (patch-activity-paid-in activity) :paid-out (patch-activity-paid-out activity)
+        :recycled (patch-activity-recycled activity) :local-commits (patch-activity-commits activity)
+        :local-rule-diversity (hash-table-count (patch-activity-signatures activity))))
 
 (defun boundary-traffic-values (traffic)
   (list :signals (boundary-traffic-signals traffic)

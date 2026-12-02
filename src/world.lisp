@@ -69,19 +69,38 @@
               collect (cons event count))
         #'string< :key #'car))
 
+(defun commit-observed-reaction (world tx row program payer scope-path)
+  (charge-work :readouts)
+  (let* ((origin (if scope-path (vertex-patch (vertex-at world (first scope-path))) payer))
+         (local (= origin (patch-activity-patch *patch-activity*)))
+         (signature (when local
+                      ;; The overlay has not yet published any changes to the actor.
+                      (let ((bytes (walk-ribbon-prefix (vertex-carrier row))))
+                        (charge-work :readouts (length bytes))
+                        (observed-signature program bytes)))))
+    (let ((status (commit-tx tx)))
+      (when (and local (eq status :commit-ok))
+        (incf (patch-activity-commits *patch-activity*))
+        (incf (gethash signature (patch-activity-signatures *patch-activity*) 0)))
+      status)))
+
 (defun ribbon-attempt (world payer self anchor candidates &key scope-path)
   (multiple-value-bind (tx status) (begin-tx world payer :actor self :anchor anchor :scope-path scope-path)
     (unless tx (return-from ribbon-attempt status))
     (unwind-protect
          (let* ((overlay (active-overlay tx))
                 (scope (tx-overlay-scope overlay))
-                (program (executable-program world (scope-vertex scope self))))
+                (row (scope-vertex scope self))
+                (program (executable-program world row)))
            (unless program (return-from ribbon-attempt :invalid-carrier))
            (let ((result (run-ribbon-frame tx program self anchor candidates)))
              (incf (world-match-checks world) (- +match-limit+ (tx-overlay-match-left overlay)))
              (incf (world-vm-instructions world) (- +vm-limit+ (tx-overlay-vm-left overlay)))
              (setf (world-peak-call-depth world) (max (world-peak-call-depth world) (tx-overlay-peak-frames overlay)))
-             (if (eq result :staged) (commit-tx tx) result)))
+             (if (eq result :staged)
+                 (if *patch-activity* (commit-observed-reaction world tx row program payer scope-path)
+                     (commit-tx tx))
+                 result)))
       (abort-tx tx))))
 
 (defun contact-neighbors (scope ref)
@@ -136,10 +155,14 @@
                 (values (ribbon-attempt world payer self anchor (aref (schedule-candidates schedule) payer))
                         anchor self)))))))
 
-(defun step-world (world &key boundary-traffic)
+(defun step-world (world &key boundary-traffic patch-activity)
   "Advance one attempt and return outcome, anchor, carrier, path, and recycled U."
   (check-type boundary-traffic (or null boundary-traffic))
-  (let ((*boundary-traffic* boundary-traffic))
+  (check-type patch-activity (or null patch-activity))
+  (when (and patch-activity (not (patch-valid-p world (patch-activity-patch patch-activity))))
+    (error "Activity meter patch is outside the world."))
+  (let ((*boundary-traffic* boundary-traffic)
+        (*patch-activity* patch-activity))
     (advance-attempt world)))
 
 (defun advance-attempt (world)

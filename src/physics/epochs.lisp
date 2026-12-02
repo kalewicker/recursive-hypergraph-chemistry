@@ -58,11 +58,14 @@
     ;; Root patch scans for diffusion and recycling.
     (charge-work :maintenance (* 3 (length patches)))
     (diffuse-root-waste world)
-    (loop for patch across patches
+    (loop for patch across patches for index from 0
           for recycled = (min (patch-source-rate patch) (patch-spent patch))
           do (decf (patch-spent patch) recycled)
              (incf (patch-active patch) recycled)
-             (incf total-recycled recycled))
+             (incf total-recycled recycled)
+             (when (and *patch-activity* (= index (patch-activity-patch *patch-activity*)))
+               (charge-work :readouts)
+               (incf (patch-activity-recycled *patch-activity*) recycled)))
     (dolist (location (child-scopes world))
       (destructuring-bind (row parent-scope parent-owner depth) location
         (declare (ignore parent-scope depth))
