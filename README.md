@@ -70,3 +70,10 @@ Stage 1 telemetry emits one S-expression per sample. Run from a manifest or insp
 sbcl --noinform --script scripts/rhg.lisp observe --config configs/E05.sexp --until 106496
 sbcl --noinform --script scripts/rhg.lisp observe --checkpoint e01.sexp
 ```
+
+Add `--run` to record the effective manifest, telemetry, and terminal checkpoint. The `report` command builds a Markdown summary and CSV tables from saved runs or existing sample streams. [Reporting commands and schemas](docs/reporting.md)
+
+```sh
+sbcl --noinform --script scripts/rhg.lisp observe --config configs/E05.sexp --run runs/E05/example
+sbcl --noinform --script scripts/rhg.lisp report --run runs/E05/example
+```

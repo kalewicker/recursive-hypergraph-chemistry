@@ -34,3 +34,7 @@ The CSVs use UTF-8, CRLF line endings, and RFC-style quoting. Counts are integer
 ## Reporting regression
 
 The fixed engineering check records one world for each E00–E05 manifest at seed 101 and 106,496 attempts, then exports the six recorded inputs twice. It also exports the six prior schema-1 sample streams in the same order. Require exact equality of repeated exports and of the six measurement tables across the two input formats. Compare the recorded samples and terminal checkpoints to the prior telemetry regression. Verify CSV framing, missing values, outcome and resource totals, hierarchy rows, and signature hashes with a separate reader. [Prior telemetry regression](telemetry-regression.md)
+
+All six runs completed and their 18 samples and terminal checkpoints matched the prior regression byte for byte. Repeated exports matched across all eight files. The six measurement tables also matched the standalone-stream exports. A separate CSV reader reconciled 54 outcome rows, 1,490 resource rows, and 81 signature hashes. All 67 tests passed, including a forced checkpoint failure that left both flushed samples readable and recorded failed status.
+
+The first reporting regression and audit are in `runs/m6-reporting-001/`. A subsequent check confirmed that preserving flushed samples on errors left completed-run data and report measurements identical. That check is in `runs/m6-reporting-002/` and used registered tree `82d578bc332c35045709a4e1b1d648871346a2ed`, preserved in source commit `09df5ada7f04e37c8355bfb8317c56784ba89af6`.
