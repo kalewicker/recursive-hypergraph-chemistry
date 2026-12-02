@@ -1,7 +1,8 @@
 (defpackage #:rhg.probes
   (:use #:cl)
   (:export #:make-relay-spec #:run-relay-panel #:make-f18-fixture #:f18-spec #:f18-control-spec
-           #:run-relay-structure-panel))
+           #:run-relay-structure-panel #:make-probe-budget #:probe-work-remaining
+           #:make-structure-work-limits #:measure-production-work #:run-metered-structure-panel))
 
 (in-package #:rhg.probes)
 
@@ -23,7 +24,8 @@
                          (rhg.engine::row-at (rhg.engine::scope-vertices scope) id))
           for carrier = (and row (rhg.engine::vertex-carrier row))
           for ref = (and carrier (rhg.engine::vertex-handle row))
-          do (unless (and ref (eql generation (rhg.engine:handle-generation ref)))
+          do (rhg.engine::charge-work :state)
+             (unless (and ref (eql generation (rhg.engine:handle-generation ref)))
                (error "Stale or non-shell probe path component ~S." (list id generation)))
              (setf scope (rhg.engine::carrier-scope carrier))
           collect ref)))
@@ -37,7 +39,8 @@
           for scope = (rhg.engine::carrier-scope body)
           for vertices = (rhg.engine::scope-vertices scope)
           for pool = (rhg.engine::carrier-pool body)
-          do (incf matter (+ (rhg.engine::table-live-count vertices)
+          do (rhg.engine::charge-work :state (length (rhg.engine::entity-table-rows vertices)))
+             (incf matter (+ (rhg.engine::table-live-count vertices)
                             (rhg.engine::table-live-count (rhg.engine::scope-edges scope))
                             (count-if #'identity (rhg.engine::carrier-bindings body))
                             (rhg.engine::patch-matter pool)))
@@ -60,6 +63,7 @@
    :calls (rhg.engine:world-calls-p source) :cache (rhg.engine:world-cache-p source)))
 
 (defun copy-probe-root-row (arena scope row)
+  (rhg.engine::charge-work :state (+ 1 rhg.engine::+port-slots+))
   (let* ((carrier (rhg.engine::vertex-carrier row))
          (body (when carrier
                  (rhg.engine::restore-ribbon-carrier (rhg.engine::snapshot-carrier carrier) :rhg-ribbon-7)))
@@ -189,7 +193,7 @@
     (multiple-value-bind (world candidate)
         (ecase mode
           (:in-situ
-           (let ((fork (rhg.engine::restore-snapshot (copy-tree image))))
+           (let ((fork (rhg.engine::restore-snapshot (rhg.engine::copy-checkpoint-state image))))
              (setf (rhg.util:prng-state (rhg.engine::world-prng fork)) probe-seed)
              (values fork (resolve-path fork (relay-spec-candidate spec)))))
           (:isolated (isolate-candidate source (resolve-path source (relay-spec-candidate spec)) probe-seed)))
@@ -212,6 +216,7 @@
            (hit nil))
       (loop for step from 1 to steps
             do (when (eq :commit-ok (rhg.engine:step-world world :boundary-traffic traffic)) (incf commits))
+               (rhg.engine::charge-work :readouts (+ 1 (length parent)))
                (when (and (null hit)
                           (output-live-p)
                           (eql 1 (rhg.engine:scope-mailbox world parent output output-port)))

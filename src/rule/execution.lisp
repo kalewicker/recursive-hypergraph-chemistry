@@ -48,6 +48,7 @@
 
 (defun decode-strict-ribbon (bytes &optional hierarchy interfaces calls)
   "Decode the implemented subset of the strict v0.2 ISA. Invalid programs are inert."
+  (charge-work :decode (length bytes))
   (unless (and bytes (plusp (length bytes)) (member (aref bytes 0) '(#x01 #x41)))
     (return-from decode-strict-ribbon nil))
   (let ((cursor 1) (section 0) (bound 2) (edges 0) (guards 0)
@@ -101,6 +102,7 @@
 
 (defun decode-forgiving-ribbon (bytes &optional hierarchy interfaces calls)
   "Compile an executable prefix without changing or repairing its physical graph."
+  (charge-work :decode (length bytes))
   (unless (and bytes (plusp (length bytes)) (member (aref bytes 0) '(#x01 #x41)))
     (return-from decode-forgiving-ribbon nil))
   ;; Strict-valid encodings have the same behavior and search order in both modes.
@@ -199,6 +201,7 @@
   (if overlay (projected-port overlay ref port) (scope-incidence scope ref port)))
 
 (defun match-test-p (scope pool item regs overlay)
+  (charge-work :predicates)
   (let* ((args (rule-instruction-operands item))
          (op (rule-instruction-opcode item))
          (bit (rule-instruction-flag item))
@@ -273,6 +276,7 @@
                             (when (= checks fuel)
                               (setf exhausted t)
                               (throw 'match-stop nil))
+                            (charge-work :candidates)
                             (incf checks)
                             (let ((row (matching-vertex scope overlay ref)))
                               (when (and row (not (find ref regs))

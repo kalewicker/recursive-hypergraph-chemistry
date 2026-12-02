@@ -8,17 +8,17 @@
 (defparameter *columns* '(:mode :arm :seed :stimulus :status :stimulus-result :attempts :response
                           :first-response-attempt :reaction-commits :signals :match-checks :vm-instructions))
 
-(defun emit-relay-cell (cell columns)
-  (format t "~{~A~^,~}~%"
+(defun emit-relay-cell (cell columns &optional (stream *standard-output*))
+  (format stream "~{~A~^,~}~%"
           (loop for key in columns for value = (getf cell key)
                 collect (typecase value
                           (null "NA")
                           (keyword (string-downcase (symbol-name value)))
                           (integer value))))
-  (finish-output))
+  (finish-output stream))
 
-(defun emit-relay-header (columns)
-  (format t "~{~A~^,~}~%" (mapcar (lambda (column)
+(defun emit-relay-header (columns &optional (stream *standard-output*))
+  (format stream "~{~A~^,~}~%" (mapcar (lambda (column)
                                      (substitute #\_ #\- (string-downcase (symbol-name column))))
                                    columns)))
 
@@ -42,13 +42,44 @@
     (rhg.probes:run-relay-structure-panel checkpoint spec '(113 114 115 116) 32768
                                            (lambda (cell) (emit-relay-cell cell columns)))))
 
-(destructuring-bind (command checkpoint) (uiop:command-line-arguments)
-  (cond ((member command '("prepare" "prepare-controls") :test #'equal)
+(defun run-work-panel (checkpoint work-path)
+  (let* ((work (open work-path :direction :output :if-exists :error))
+         (columns (append *columns* '(:opening-matter :opening-active :opening-spent :reference-attempts)))
+         (work-columns (append '(:schema :reference-attempts :phase :seed :mode :arm :stimulus :status :rejected
+                                 :limit :available :work :expected-rows :rows)
+                               (coerce rhg.engine::*work-kinds* 'list)))
+         (limits (rhg.probes:make-structure-work-limits :setup 90000 :isolated 110000
+                                                       :in-situ 130000 :child-pair 150000)))
+    (unwind-protect
+         (progn
+           (emit-relay-header columns)
+           (emit-relay-header work-columns work)
+           (dolist (attempts '(262144 8388608))
+             (let* ((meter (rhg.probes:measure-production-work checkpoint attempts))
+                    (total (rhg.engine:work-meter-total meter))
+                    (budget (rhg.probes:make-probe-budget total)))
+               (flet ((receipt (row)
+                        (emit-relay-cell (list* :schema rhg.engine:+work-schema+ :reference-attempts attempts row)
+                                         work-columns work)))
+                 (receipt (append (list :phase :production :status :measured :work total)
+                                  (rhg.engine:work-counts meter)))
+                 (rhg.probes:run-metered-structure-panel
+                  checkpoint '(117) limits budget
+                  (lambda (row) (emit-relay-cell (list* :reference-attempts attempts row) columns))
+                  #'receipt)
+                 (receipt (list :phase :settlement :status :remaining
+                                :available (rhg.probes:probe-work-remaining budget)))))))
+      (close work))))
+
+(destructuring-bind (command checkpoint &optional work-path) (uiop:command-line-arguments)
+  (cond ((and (null work-path) (member command '("prepare" "prepare-controls") :test #'equal))
          (when (probe-file checkpoint) (error "Choose a fresh fixture checkpoint path."))
          (rhg.engine:checkpoint-world
           (rhg.probes:make-f18-fixture :matched-controls (equal command "prepare-controls")) checkpoint))
-        ((member command '("run" "run-controls") :test #'equal)
+        ((and (null work-path) (member command '("run" "run-controls") :test #'equal))
          (run-fixture-panel checkpoint (equal command "run-controls")))
-        ((equal command "run-structure")
+        ((and (null work-path) (equal command "run-structure"))
          (run-structure-panel checkpoint))
-        (t (error "Use prepare, run, prepare-controls, run-controls, or run-structure with a fixture checkpoint path."))))
+        ((and work-path (equal command "run-work"))
+         (run-work-panel checkpoint work-path))
+        (t (error "Use prepare, run, prepare-controls, run-controls, or run-structure with a fixture checkpoint path, or run-work CHECKPOINT WORK-CSV."))))

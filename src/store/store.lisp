@@ -2,6 +2,7 @@
   (:use #:cl)
   (:export #:make-world #:make-flat-world #:step-world #:run-world #:capture-world
            #:make-boundary-traffic #:boundary-traffic-values #:+fast-epoch-attempts+
+           #:+work-schema+ #:make-work-meter #:call-with-work-meter #:work-meter-total #:work-counts #:work-exhausted
            #:world-attempt-clock #:world-prng-state #:validate-world
            #:handle-id #:handle-generation #:atom-state #:port-edge
            #:patch-balances #:inventory #:install-ribbon #:ribbon-bytes #:ribbon-version

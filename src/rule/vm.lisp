@@ -91,6 +91,7 @@
           for operands = (+ pc 2)
           do (when (zerop (tx-overlay-vm-left overlay))
                (return-from execute-ribbon-program (values (fail-edit overlay :vm-budget) 0)))
+             (charge-work :instructions)
              (decf (tx-overlay-vm-left overlay))
              (flet ((arg (index) (aref code (+ operands index)))
                     (reg (index) (aref regs (aref code (+ operands index)))))

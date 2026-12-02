@@ -41,6 +41,7 @@
                  (>= (rhg.engine::patch-matter pool) 4))
       (error "Relay flattening requires vacant assay ports and four units of shell reserve matter."))
     ;; Borrow the material for two atom-and-edge stubs before the release merges the pools.
+    (rhg.engine::charge-work :edits 2)
     (decf (rhg.engine::patch-matter pool) 4)
     (incf (rhg.engine::patch-matter patch) 4)
     (let ((input (add-relay-stub world payer ref input-port))
@@ -53,12 +54,14 @@
           (when severed
             (fixture-edit world nil (lambda (tx) (rhg.engine:tx-delete-edge tx upstream bridge-port)) payer))
           ;; Setup is a counterfactual edit. Carry the same total opening U/W into the trial.
+          (rhg.engine::charge-work :edits 2)
           (setf (rhg.engine::patch-active patch) active (rhg.engine::patch-spent patch) spent)
           (rhg.engine:validate-world world)
           (make-flat-relay :input input :output output :upstream upstream
                            :downstream downstream :downstream-port port))))))
 
 (defun root-branch-edges (world members)
+  (rhg.engine::charge-work :state (length (rhg.engine::entity-table-rows (rhg.engine::world-edges world))))
   (loop for edge across (rhg.engine::entity-table-rows (rhg.engine::world-edges world))
         when edge
           append (let* ((ends (rhg.engine::hedge-endpoints edge))
@@ -126,6 +129,7 @@
   (let ((pools (append (coerce (rhg.engine::world-patches world) 'list)
                        (loop for location in (rhg.engine::child-scopes world)
                              collect (rhg.engine::carrier-pool (rhg.engine::vertex-carrier (first location)))))))
+    (rhg.engine::charge-work :readouts (length pools))
     (list :opening-matter (rhg.engine::ledger-matter (rhg.engine::world-ledger world))
           :opening-active (reduce #'+ pools :key #'rhg.engine::patch-active)
           :opening-spent (reduce #'+ pools :key #'rhg.engine::patch-spent))))
@@ -145,17 +149,30 @@
             (measure-structural-relay world mode arm seed stimulus steps
                                       (flat-relay-input wiring) 0 (flat-relay-output wiring) 0))))))
 
-(defun child-relay-cells (source image spec seed emit)
-  (dolist (stimulus *relay-stimuli*)
-    (multiple-value-bind (world candidate) (prepare-relay-cell source image spec :isolated :intact seed)
-      (let ((wiring (flatten-relay world candidate spec t))
-            (steps (relay-spec-attempts spec)))
-        (multiple-value-bind (a a-input a-output b b-input b-output) (separate-relay-children world wiring)
-          (funcall emit (measure-structural-relay a :isolated :input-child seed stimulus steps
-                                                a-input 0 a-output (relay-spec-partition-port spec)))
-          (funcall emit (measure-structural-relay b :isolated :output-child seed
-                                                (if (eq stimulus :pulse) :local-pulse stimulus) steps
-                                                b-input 0 b-output 0)))))))
+(defun child-relay-cells (source image spec seed stimulus emit)
+  (multiple-value-bind (world candidate) (prepare-relay-cell source image spec :isolated :intact seed)
+    (let ((wiring (flatten-relay world candidate spec t))
+          (steps (relay-spec-attempts spec)))
+      (multiple-value-bind (a a-input a-output b b-input b-output) (separate-relay-children world wiring)
+        (funcall emit (measure-structural-relay a :isolated :input-child seed stimulus steps
+                                              a-input 0 a-output (relay-spec-partition-port spec)))
+        (funcall emit (measure-structural-relay b :isolated :output-child seed
+                                              (if (eq stimulus :pulse) :local-pulse stimulus) steps
+                                              b-input 0 b-output 0))))))
+
+(defun each-structure-job (seeds run)
+  (dolist (seed seeds)
+    (dolist (mode *relay-modes*)
+      (dolist (arm *relay-structure-arms*)
+        (dolist (stimulus *relay-stimuli*)
+          (funcall run seed mode arm stimulus))))
+    (dolist (stimulus *relay-stimuli*)
+      (funcall run seed :isolated :child-pair stimulus))))
+
+(defun execute-structure-job (source image spec seed mode arm stimulus emit)
+  (if (eq arm :child-pair)
+      (child-relay-cells source image spec seed stimulus emit)
+      (funcall emit (structural-relay-cell source image spec mode seed arm stimulus))))
 
 (defun run-relay-structure-panel (checkpoint spec seeds attempt-budget emit)
   "Run flattening, severed union, and independent-child comparisons on the authored relay."
@@ -171,10 +188,6 @@
       (validate-relay-spec source spec)
       (unless (= 1 (length (relay-spec-candidate spec)))
         (error "The structural relay panel requires a nominated root shell."))
-      (dolist (seed seeds)
-        (dolist (mode *relay-modes*)
-          (dolist (arm *relay-structure-arms*)
-            (dolist (stimulus *relay-stimuli*)
-              (funcall emit (structural-relay-cell source image spec mode seed arm stimulus)))))
-        (child-relay-cells source image spec seed emit)))
+      (each-structure-job seeds (lambda (seed mode arm stimulus)
+                                  (execute-structure-job source image spec seed mode arm stimulus emit))))
     required))

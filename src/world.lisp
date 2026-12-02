@@ -12,6 +12,7 @@
           for scope = (carrier-scope (vertex-carrier row))
           for path = (append (gethash parent-owner paths) (list (vertex-handle row)))
           do (setf (gethash row paths) path)
+             (charge-work :schedule (* 2 (length (entity-table-rows (scope-vertices scope)))))
           when (some (lambda (member) (and member (executable-carrier-p (vertex-carrier member))))
                      (entity-table-rows (scope-vertices scope)))
             append (let ((residents
@@ -30,13 +31,16 @@
          (candidates (make-array size :initial-element nil))
          (carriers (make-array size :initial-element nil))
          (rows (entity-table-rows (world-vertices world))))
+    (charge-work :schedule (+ size (* 2 (length rows))))
     (loop for row across rows
           when row
             do (push (vertex-handle row) (aref residents (vertex-patch row)))
                (when (executable-carrier-p (vertex-carrier row))
                  (push (vertex-handle row) (aref executors (vertex-patch row)))))
     (flet ((nearby (buckets neighbors)
-             (sort (loop for index in neighbors append (copy-list (aref buckets index)))
+             (sort (loop for index in neighbors for bucket = (aref buckets index)
+                         do (charge-work :schedule (length bucket))
+                         append (copy-list bucket))
                    #'< :key #'handle-id)))
       (dotimes (index size)
         (let ((neighbors (neighborhood world index)))
@@ -81,6 +85,7 @@
       (abort-tx tx))))
 
 (defun contact-neighbors (scope ref)
+  (charge-work :schedule +port-slots+)
   (loop for slot below +port-slots+
         for edge = (scope-incidence scope ref slot)
         when edge
@@ -94,10 +99,12 @@
                      (cons ref (append first-hop
                                        (loop for neighbor in first-hop append (contact-neighbors scope neighbor))))))
          (remaining (remove-if (lambda (member) (member member reachable)) (interior-anchor-residents anchor))))
+    (charge-work :schedule (+ (length (interior-anchor-residents anchor)) (length reachable)))
     (loop repeat (world-interior-contacts world)
           while remaining
           for picked = (nth (rhg.util:rng-below (world-prng world) (length remaining)) remaining)
-          do (push picked reachable)
+          do (charge-work :schedule (length remaining))
+             (push picked reachable)
              (setf remaining (remove picked remaining)))
     (sort reachable #'< :key #'handle-id)))
 
@@ -140,6 +147,7 @@
     (error "Attempt clock is exhausted."))
   (when (and (world-scratch world) (tx-overlay-ticket (world-scratch world)))
     (error "Cannot step with an open transaction."))
+  (charge-work :ticks)
   (incf (world-attempt-clock world))
   (multiple-value-bind (result anchor self scope-path) (choose-attempt world)
     (when scope-path (incf (world-scoped-attempts world)))

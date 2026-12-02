@@ -12,6 +12,7 @@
   (and binding (member (binding-direction binding) '(:out :both))))
 
 (defun stage-binding (overlay slot binding)
+  (charge-work :edits)
   (unless (tx-overlay-bindings overlay)
     (setf (tx-overlay-bindings overlay) (copy-seq (projected-bindings overlay))))
   (setf (aref (tx-overlay-bindings overlay) slot) binding)

@@ -173,6 +173,7 @@
                        (tx-room-p elayer edges (table-live-count links)))
             (reject-edit :scope-cap))
           (when (< (patch-active payer) fee) (reject-edit :no-energy))
+          (charge-work :edits (+ (length (entity-table-rows incoming)) (length (entity-table-rows links))))
           (let ((remap (make-array (length (entity-table-rows incoming))))
                 (exterior (projected-incident-edges overlay (list ref)))
                 (pool (projected-pool overlay (carrier-pool body))))

@@ -18,12 +18,15 @@
 (defun upkeep-buckets (world locations)
   (let ((root (make-array (length (world-patches world)) :initial-element nil))
         (inner nil))
+    (charge-work :maintenance (+ (length root) (length (entity-table-rows (world-edges world)))))
     (loop for edge across (entity-table-rows (world-edges world))
           when edge do (push (due :root-edge edge nil 1) (aref root (hedge-payer edge))))
     (loop for location in locations
           for row = (first location)
           for carrier = (vertex-carrier row)
           do (let ((items nil))
+                 (charge-work :maintenance (+ 1 (length (entity-table-rows (scope-edges (carrier-scope carrier))))
+                                               (length (carrier-bindings carrier))))
                  (loop for link across (entity-table-rows (scope-edges (carrier-scope carrier)))
                        when link do (push (due :link link row 1) items))
                  (loop for binding across (carrier-bindings carrier)
@@ -39,6 +42,7 @@
   (let* ((start (mod (1- (world-upkeep-epoch world)) (length items)))
          (overdue-p nil))
     (flet ((pay (item)
+             (charge-work :maintenance)
              (let ((record (upkeep-due-object item))
                    (cost (upkeep-due-cost item)))
                (if (>= (patch-active pool) cost)
@@ -57,6 +61,7 @@
                    (if overdue-p items nil))))
 
 (defun dissolve-edge (scope edge pool)
+  (charge-work :maintenance (+ 1 (length (hedge-endpoints edge))))
   (detach-edge scope edge)
   (incf (patch-matter pool)))
 
@@ -89,7 +94,8 @@
   ;; If a higher binding reserves this exterior port, loss propagates
   ;; outward through that reservation until it reaches a free port or edge.
   (loop while location
-        do (destructuring-bind (row parent-scope parent-owner depth) location
+        do (charge-work :maintenance)
+           (destructuring-bind (row parent-scope parent-owner depth) location
              (declare (ignore depth))
              (let* ((carrier (vertex-carrier row))
                     (bindings (carrier-bindings carrier))
@@ -147,6 +153,7 @@
            (links (scope-edges scope))
            (remap (make-array (length (entity-table-rows vertices))))
            (released (table-live-count vertices)))
+      (charge-work :maintenance (+ (length (entity-table-rows vertices)) (length (entity-table-rows links))))
       (dotimes (slot (length (carrier-bindings carrier)))
         (dissolve-binding-at world location slot by-row))
       (grow-table-for-release outer-vertices released)

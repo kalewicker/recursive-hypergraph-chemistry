@@ -1,11 +1,14 @@
 (in-package #:rhg.engine)
 
 (defun snapshot-table (table describe-row)
+  (charge-work :state (+ (length (entity-table-free table))
+                         (length (entity-table-generations table)) (length (entity-table-rows table))))
   (list (coerce (entity-table-free table) 'list)
         (coerce (entity-table-generations table) 'list)
         (map 'list (lambda (row) (when row (funcall describe-row row))) (entity-table-rows table))))
 
 (defun snapshot-patch (patch)
+  (charge-work :state)
   (list (patch-matter patch) (patch-active patch) (patch-spent patch)
         (patch-children patch) (patch-source-rate patch)))
 
@@ -21,10 +24,12 @@
           (when carrier (snapshot-carrier carrier)))))
 
 (defun snapshot-mailboxes (scope)
+  (charge-work :state (length (scope-mailboxes scope)))
   (loop for value across (scope-mailboxes scope) for index from 0
         when value collect (cons index value)))
 
 (defun snapshot-carrier (carrier)
+  (charge-work :state (length (carrier-bindings carrier)))
   (let ((scope (carrier-scope carrier)))
     (list (snapshot-table (scope-vertices scope) #'snapshot-vertex)
           (snapshot-table (scope-edges scope) #'snapshot-edge)
@@ -75,6 +80,7 @@
                    (uiop:pathname-directory-pathname path)))
 
 (defun restore-patch (form)
+  (charge-work :state)
   (destructuring-bind (matter active spent children source-rate) form
     (dolist (value (list matter active spent source-rate))
       (check-type value (integer 0)))
@@ -86,6 +92,7 @@
   (destructuring-bind (free generations rows) form
     (let* ((stored (entity-table-rows table))
            (capacity (length stored)))
+      (charge-work :state (+ capacity (length free)))
       (assert (= capacity (length generations) (length rows)))
       (assert (<= (length free) capacity))
       (setf (fill-pointer (entity-table-free table)) 0)
@@ -163,6 +170,7 @@
     (make-vertex ref patch state role (when carrier (restore-ribbon-carrier carrier version)))))
 
 (defun restore-mailboxes (scope entries)
+  (charge-work :state (length entries))
   (let ((mailboxes (scope-mailboxes scope)))
     (loop for (index . value) in entries
           do (check-type index (integer 0))
@@ -174,6 +182,7 @@
   (unless (member version '(:rhg-ribbon-3 :rhg-ribbon-4 :rhg-ribbon-5 :rhg-ribbon-6 :rhg-ribbon-7))
     (return-from restore-ribbon-carrier (restore-legacy-carrier form version)))
   (destructuring-bind (tokens links bindings misses revision pool &optional mailboxes) form
+    (charge-work :state (length bindings))
     (assert (= (length bindings) (if (member version '(:rhg-ribbon-6 :rhg-ribbon-7)) +port-slots+ 2)))
     (check-type misses (integer 0 3))
     (check-type revision (integer 0))
@@ -338,6 +347,7 @@
 
 (defun read-checkpoint (pathname)
   (with-open-file (stream pathname :external-format :utf-8)
+    (charge-work :checkpoint-bytes (file-length stream))
     (handler-case
         (with-standard-io-syntax
           (let ((*read-eval* nil)
@@ -354,6 +364,7 @@
                            (= checksum (snapshot-checksum form)))
                 (error "Checkpoint checksum or framing mismatch."))
               (values (restore-snapshot form) form))))
+      (work-exhausted (condition) (error condition))
       (file-error (condition) (error condition))
       (error (condition) (error 'invalid-checkpoint :path pathname :cause condition)))))
 

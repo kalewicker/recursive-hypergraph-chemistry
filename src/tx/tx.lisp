@@ -61,6 +61,7 @@
 
 (defun begin-tx (world payer &key actor anchor scope-path)
   "Reserve the world's overlay and pay the 1 U attempt fee at PAYER."
+  (charge-work :transactions (+ 1 (length scope-path)))
   (let* ((owner-row (and scope-path (owner-at-path world scope-path)))
          (owner (and owner-row (vertex-carrier owner-row))))
     (when (and scope-path (null owner)) (return-from begin-tx (values nil :stale-handle)))
@@ -111,6 +112,7 @@
   (let ((edit (gensym "EDIT")))
     `(let* ((,world (transaction-world ,tx))
             (,overlay (active-overlay ,tx)))
+       (charge-work :edits)
        (cond ((null ,overlay) :conflict)
              ((tx-overlay-failure ,overlay))
              ((>= (tx-overlay-edits ,overlay) +edit-limit+) (fail-edit ,overlay :vm-budget))
@@ -150,6 +152,7 @@
         (projected-bindings overlay)))
 
 (defun stage-port (overlay ref slot edge)
+  (charge-work :edits)
   (setf (gethash (port-index ref slot) (tx-overlay-ports overlay)) edge))
 
 (defun projected-pool (overlay pool)
@@ -173,6 +176,7 @@
         (aref (scope-mailboxes scope) index))))
 
 (defun stage-mailbox (overlay scope ref port value)
+  (charge-work :edits)
   (let* ((tables (tx-overlay-mailboxes overlay))
          (updates (or (mailbox-updates overlay scope)
                       (setf (gethash (scope-mailboxes scope) tables) (make-hash-table)))))
@@ -205,6 +209,7 @@
     ref))
 
 (defun stage-row (overlay layer ref row &optional (edits 1))
+  (charge-work :edits)
   (when (and (null row) (eq (handle-kind ref) :vertex))
     (let ((scope (tx-overlay-scope overlay)))
       (dotimes (port +port-slots+)

@@ -13,6 +13,7 @@
   :depends-on ("rhg/core")
   :serial t
   :components ((:file "src/store/store")
+               (:file "src/work")
                (:file "src/physics/ledger")
                (:file "src/tx/tx")
                (:file "src/rule/ribbon")
@@ -48,7 +49,8 @@
   :serial t
   :components ((:file "src/probes")
                (:file "src/relay-fixture")
-               (:file "src/relay-structure")))
+               (:file "src/relay-structure")
+               (:file "src/probe-budget")))
 
 (asdf:defsystem "rhg/tests"
   :depends-on ("rhg/cli" "rhg/probes")
