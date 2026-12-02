@@ -33,8 +33,11 @@
   :components ((:file "src/observer")))
 
 (asdf:defsystem "rhg/experiments"
-  :depends-on ("rhg/engine" "rhg/observer")
-  :components ((:file "src/telemetry")))
+  :depends-on ("rhg/engine" "rhg/observer" "sb-posix")
+  :serial t
+  :components ((:file "src/telemetry")
+               (:file "src/run-records")
+               (:file "src/report")))
 
 (asdf:defsystem "rhg/cli"
   :depends-on ("rhg/experiments")
@@ -45,7 +48,8 @@
   :serial t
   :components ((:file "tests/m0") (:file "tests/m1") (:file "tests/m2") (:file "tests/upkeep")
                (:file "tests/variation") (:file "tests/decoder") (:file "tests/containment") (:file "tests/interface")
-               (:file "tests/calls") (:file "tests/checkpoint") (:file "tests/observer"))
+               (:file "tests/calls") (:file "tests/checkpoint") (:file "tests/observer")
+               (:file "tests/report"))
   :perform (test-op (operation component)
              (declare (ignore operation component))
              (uiop:symbol-call :rhg.tests :run-tests)
@@ -58,4 +62,5 @@
              (uiop:symbol-call :rhg.tests :run-interface-tests)
              (uiop:symbol-call :rhg.tests :run-call-tests)
              (uiop:symbol-call :rhg.tests :run-checkpoint-tests)
-             (uiop:symbol-call :rhg.tests :run-observer-tests)))
+             (uiop:symbol-call :rhg.tests :run-observer-tests)
+             (uiop:symbol-call :rhg.tests :run-report-tests)))

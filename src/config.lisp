@@ -1,6 +1,6 @@
 (defpackage #:rhg.config
   (:use #:cl)
-  (:export #:config-error #:read-config #:config-seed #:config-max-attempts #:config-experiment #:config-initialization #:config-upkeep-p #:config-sources
+  (:export #:config-error #:read-config #:effective-manifest #:config-seed #:config-max-attempts #:config-experiment #:config-initialization #:config-upkeep-p #:config-sources
            #:config-decoder-mode #:config-editable-ribbons-p #:config-interior-contacts
            #:config-composition #:config-cache-p))
 
@@ -41,6 +41,20 @@
     (:composition (member :calls :expanded))
     (:cache boolean)))
 
+(defparameter *optional-fields*
+  '((:upkeep . config-upkeep-p) (:sources . config-sources) (:decoder-mode . config-decoder-mode)
+    (:editable-ribbons . config-editable-ribbons-p) (:interior-contacts . config-interior-contacts)
+    (:composition . config-composition) (:cache . config-cache-p)))
+
+(defun effective-manifest (config manifest limit)
+  "Materialize the effective settings from a validated configuration and its source form."
+  (let ((result (copy-list manifest)))
+    (setf (getf result :max-attempts) limit)
+    (loop for (key . accessor) in *optional-fields*
+          when (or (not (eq key :composition)) (equal (config-experiment config) "E03"))
+            do (setf (getf result key) (funcall accessor config)))
+    result))
+
 (defun experiment-p (value)
   (member value '("E00" "E01" "E02" "E03" "E04" "E05") :test #'equal))
 
@@ -65,7 +79,7 @@
                  (invalid-config "Invalid value for ~S in the current manifest schema." key))
                (setf (gethash key fields) value)))
     (dolist (field *field-types*)
-      (unless (or (member (first field) '(:upkeep :sources :decoder-mode :editable-ribbons :interior-contacts :composition :cache))
+      (unless (or (assoc (first field) *optional-fields*)
                   (nth-value 1 (gethash (first field) fields)))
         (invalid-config "Missing manifest field ~S." (first field))))
     (let* ((experiment (gethash :experiment fields))
@@ -87,7 +101,7 @@
                     (gethash :composition fields :calls) (gethash :cache fields t)))))
 
 (defun read-config (pathname)
-  "Read and validate one literal experiment manifest."
+  "Read a validated configuration and return its source manifest as a second value."
   (with-open-file (stream pathname :direction :input :external-format :utf-8)
     (let ((*read-eval* nil)
           (*readtable* (copy-readtable nil))
@@ -99,7 +113,7 @@
               (invalid-config "Manifest is empty."))
             (unless (eq (read stream nil eof) eof)
               (invalid-config "Expected a single manifest form."))
-            (parse-config form))
+            (values (parse-config form) form))
         (reader-error ()
           (invalid-config "Could not read manifest as a literal S-expression."))
         (end-of-file ()

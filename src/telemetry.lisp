@@ -1,10 +1,16 @@
 (defpackage #:rhg.experiments
   (:use #:cl)
-  (:export #:run-telemetry #:+telemetry-fast-epochs+))
+  (:export #:run-telemetry #:write-telemetry-record #:record-telemetry-run
+           #:write-telemetry-report #:+telemetry-fast-epochs+))
 
 (in-package #:rhg.experiments)
 
 (defconstant +telemetry-fast-epochs+ 25)
+
+(defun write-telemetry-record (record stream)
+  (with-standard-io-syntax
+    (write record :stream stream :pretty nil)
+    (terpri stream)))
 
 (defun run-telemetry (world limit emit)
   "Emit the starting, scheduled, and terminal Stage 1 reports for this segment."

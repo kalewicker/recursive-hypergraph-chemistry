@@ -10,21 +10,43 @@
                   ~2Tvalidate MANIFEST~%~
                   ~2Trun --config MANIFEST [--checkpoint FILE]~%~
                   ~2Tresume --checkpoint FILE --until ATTEMPTS [--save FILE]~%~
-                  ~2Tobserve (--config MANIFEST | --checkpoint FILE) [--until ATTEMPTS]~%"))
+                  ~2Tobserve --config MANIFEST [--until ATTEMPTS] [--run DIR]~%~
+                  ~2Tobserve --checkpoint FILE [--until ATTEMPTS]~%~
+                  ~2Treport (--run DIR | --samples FILE)... [--output DIR]~%"))
 
-(defun observe-simulation (option pathname limit)
-  (multiple-value-bind (world default-limit)
+(defun observe-simulation (option pathname options)
+  (let ((limit nil) (run nil))
+    (loop for (flag value) on options by #'cddr
+          do (cond ((and value (equal flag "--until") (null limit))
+                    (setf limit (parse-integer value)))
+                   ((and value (equal option "--config") (equal flag "--run") (null run))
+                    (setf run value))
+                   (t (error "Invalid observe option ~S." flag))))
+    (flet ((emit (report) (rhg.experiments:write-telemetry-record report *standard-output*)))
       (if (equal option "--config")
-          (let ((config (rhg.config:read-config pathname)))
-            (values (rhg.engine:make-world config) (rhg.config:config-max-attempts config)))
-          (let ((restored (rhg.engine:restore-world pathname)))
-            (values restored (rhg.engine:world-attempt-clock restored))))
-    (rhg.experiments:run-telemetry
-     world (if limit (parse-integer limit) default-limit)
-     (lambda (report)
-       (with-standard-io-syntax
-         (write report :pretty nil)
-         (terpri))))))
+          (multiple-value-bind (config manifest) (rhg.config:read-config pathname)
+            (let ((target (or limit (rhg.config:config-max-attempts config))))
+              (if run
+                  (progn
+                    (rhg.experiments:record-telemetry-run config manifest target run)
+                    (format t "Recorded ~D attempts in ~A.~%" target run))
+                  (rhg.experiments:run-telemetry (rhg.engine:make-world config) target #'emit))))
+          (let ((world (rhg.engine:restore-world pathname)))
+            (rhg.experiments:run-telemetry world (or limit (rhg.engine:world-attempt-clock world)) #'emit))))))
+
+(defun report-command (options)
+  (let ((sources nil) (output nil))
+    (loop for (flag argument) on options by #'cddr
+          do (cond ((and argument (equal flag "--run")) (push (list :run argument) sources))
+                   ((and argument (equal flag "--samples")) (push (list :samples argument) sources))
+                   ((and argument (equal flag "--output") (null output)) (setf output argument))
+                   (t (error "Invalid report option ~S." flag))))
+    (unless output
+      (unless (and (= (length sources) 1) (eq (caar sources) :run))
+        (error "Use --output for multiple inputs or standalone samples."))
+      (setf output (merge-pathnames "report/" (uiop:ensure-directory-pathname (cadar sources)))))
+    (format t "Wrote report to ~A.~%"
+            (rhg.experiments:write-telemetry-report (nreverse sources) output))))
 
 (defun run-simulation (world experiment attempt-limit checkpoint)
   (let ((attempts (rhg.engine:run-world world attempt-limit)))
@@ -80,8 +102,10 @@
                (error "The resume limit precedes the checkpoint."))
              (run-simulation world :resumed limit (fourth extra))))
           ((and (equal command "observe") (member option '("--config" "--checkpoint") :test #'equal)
-                pathname (or (null extra) (and (= (length extra) 2) (equal (first extra) "--until"))))
-           (observe-simulation option pathname (second extra)))
+                pathname)
+           (observe-simulation option pathname extra))
+          ((equal command "report")
+           (report-command (rest arguments)))
           ((and (equal command "--help") (null option))
            (print-usage *standard-output*))
           (t
