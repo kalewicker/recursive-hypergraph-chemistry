@@ -77,3 +77,5 @@ Add `--run` to record the effective manifest, telemetry, and terminal checkpoint
 sbcl --noinform --script scripts/rhg.lisp observe --config configs/E05.sexp --run runs/E05/example
 sbcl --noinform --script scripts/rhg.lisp report --run runs/E05/example
 ```
+
+The M7 relay calibration runs isolated and in-situ probes against a saved fixture checkpoint in a separate process. It compares an intact relay, a direction-specific partition, and an unused-port sham. [Probe commands and holdout protocol](docs/relay-probe-protocol.md) · [Calibration results](docs/relay-probe-results.md)
