@@ -63,3 +63,10 @@ To advance a checkpoint in place, use `--save` with the same path. The previous 
 ```sh
 sbcl --noinform --script scripts/rhg.lisp resume --checkpoint e01.sexp --until 16384 --save e01.sexp
 ```
+
+Stage 1 telemetry emits one S-expression per sample. Run from a manifest or inspect an existing checkpoint. A longer run samples every 25 fast epochs and at the terminal attempt. The [telemetry report](docs/telemetry-regression.md) includes the replay results and the limits of the diagnostics.
+
+```sh
+sbcl --noinform --script scripts/rhg.lisp observe --config configs/E05.sexp --until 106496
+sbcl --noinform --script scripts/rhg.lisp observe --checkpoint e01.sexp
+```
