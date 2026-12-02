@@ -83,3 +83,5 @@ The M7 relay calibration runs isolated and in-situ probes against a saved fixtur
 The extended relay fixture adds a binding shuffle, a relevant-rule ablation, and a randomly selected size-matched ablation. [Extended control protocol](docs/relay-controls-protocol.md) · [Holdout results](docs/relay-controls-results.md)
 
 The structural relay panel releases the outer shell with its measured ports preserved, cuts the bridge in a separate arm, and probes the two child branches in independent arenas. [Structural control protocol](docs/relay-structure-protocol.md) · [Holdout results](docs/relay-structure-results.md)
+
+The work calibration measures production and probe execution with the same logical tariff. It reserves the complete structural panel against a quarter of measured production work, then records work and observations separately. [Work meter and calibration protocol](docs/probe-work-protocol.md) · [Calibration results](docs/probe-work-results.md)
