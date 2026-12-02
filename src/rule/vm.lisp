@@ -35,11 +35,13 @@
          (payer (tx-overlay-payer overlay))
          (pool (tx-paying-pool world overlay)))
     (assert (available-frame-p overlay self))
-    (setf (aref stack depth) self
-          (tx-overlay-actor overlay) (carrier-identity (projected-vertex overlay self))
-          (tx-overlay-anchor overlay) (ref-identity anchor)
-          (tx-overlay-call-depth overlay) (1+ depth)
-          (tx-overlay-peak-frames overlay) (max (1+ depth) (tx-overlay-peak-frames overlay)))
+    (let ((row (projected-vertex overlay self)))
+      (note-lineage-ribbon (tx-overlay-lineage overlay) row (tx-overlay-path overlay))
+      (setf (aref stack depth) self
+            (tx-overlay-actor overlay) (carrier-identity row)
+            (tx-overlay-anchor overlay) (ref-identity anchor)
+            (tx-overlay-call-depth overlay) (1+ depth)
+            (tx-overlay-peak-frames overlay) (max (1+ depth) (tx-overlay-peak-frames overlay))))
     (unwind-protect
          (multiple-value-bind (matches outcome checks)
              (collect-matches world payer program self anchor candidates

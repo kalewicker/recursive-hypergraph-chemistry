@@ -163,7 +163,14 @@
     (error "Activity meter patch is outside the world."))
   (let ((*boundary-traffic* boundary-traffic)
         (*patch-activity* patch-activity))
-    (advance-attempt world)))
+    (if (and *lineage-emit* (tracing-world-p world))
+        (let ((emit *lineage-emit*) (event nil))
+          ;; Finish the outcome and epoch updates before invoking an external sink.
+          (multiple-value-prog1
+              (let ((*lineage-emit* (lambda (record) (setf event record))))
+                (advance-attempt world))
+            (when event (funcall emit event))))
+        (advance-attempt world))))
 
 (defun advance-attempt (world)
   (when (= (world-attempt-clock world) (1- (ash 1 64)))

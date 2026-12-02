@@ -64,7 +64,7 @@
     (assert (rhg.engine:validate-world world))
     (assert (rhg.engine:validate-world empty))))
 
-(defun test-generator-version-lineage ()
+(defun generator-version-fixture ()
   (let* ((world (rhg.engine:make-flat-world :width 1 :height 1 :reserves '((0 75 150 0))))
          (selector (fixture-atom world 0 0))
          (make-generator (fixture-atom world 0 0))
@@ -76,6 +76,11 @@
     (retag world selector 3)
     (retag world make-generator #x1F)
     (retag world new-action #x11)
+    (values world selector make-generator new-action seed latent destination)))
+
+(defun test-generator-version-lineage ()
+  (multiple-value-bind (world selector make-generator new-action seed latent destination)
+      (generator-version-fixture)
     (assert (null (rhg.engine::cached-ribbon-program (ribbon-exterior world latent))))
     (assert (eq :commit-ok (rhg.engine::ribbon-attempt world 0 seed selector (list selector latent make-generator))))
     (assert (eq :commit-ok (rhg.engine::ribbon-attempt world 0 latent selector (list selector destination new-action))))

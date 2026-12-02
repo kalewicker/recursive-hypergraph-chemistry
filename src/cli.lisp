@@ -12,6 +12,7 @@
                   ~2Tresume --checkpoint FILE --until ATTEMPTS [--save FILE]~%~
                   ~2Tobserve --config MANIFEST [--until ATTEMPTS] [--run DIR]~%~
                   ~2Tobserve --checkpoint FILE [--until ATTEMPTS]~%~
+                  ~2Ttrace --checkpoint FILE --until ATTEMPTS~%~
                   ~2Treport (--run DIR | --samples FILE)... [--output DIR]~%"))
 
 (defun observe-simulation (option pathname options)
@@ -47,6 +48,20 @@
       (setf output (merge-pathnames "report/" (uiop:ensure-directory-pathname (cadar sources)))))
     (format t "Wrote report to ~A.~%"
             (rhg.experiments:write-telemetry-report (nreverse sources) output))))
+
+(defun trace-checkpoint (pathname limit)
+  (check-type limit rhg.util:u64)
+  (let* ((world (rhg.engine:restore-world pathname))
+         (start (rhg.engine:world-attempt-clock world)))
+    (when (< limit start) (error "The trace limit precedes the checkpoint."))
+    (flet ((emit (record) (rhg.experiments:write-telemetry-record record *standard-output*)))
+      (let ((recorder (rhg.engine:call-with-lineage
+                       world (lambda () (rhg.engine:run-world world limit))
+                       :window 0 :emit #'emit)))
+        (rhg.engine:validate-world world)
+        (emit (list :type :lineage-summary :schema rhg.engine::+lineage-schema+
+                    :start-attempt start :terminal-attempt (rhg.engine:world-attempt-clock world)
+                    :events (rhg.engine:lineage-count recorder)))))))
 
 (defun run-simulation (world experiment attempt-limit checkpoint)
   (let ((attempts (rhg.engine:run-world world attempt-limit)))
@@ -104,6 +119,9 @@
           ((and (equal command "observe") (member option '("--config" "--checkpoint") :test #'equal)
                 pathname)
            (observe-simulation option pathname extra))
+          ((and (equal command "trace") (equal option "--checkpoint") pathname
+                (= (length extra) 2) (equal (first extra) "--until"))
+           (trace-checkpoint pathname (parse-integer (second extra))))
           ((equal command "report")
            (report-command (rest arguments)))
           ((and (equal command "--help") (null option))

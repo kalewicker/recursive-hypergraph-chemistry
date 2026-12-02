@@ -9,7 +9,7 @@
 
 (defstruct tx-overlay
   ticket
-  payer actor anchor ribbon-events
+  payer actor anchor ribbon-events lineage
   scope owner owner-row parent-scope parent-owner bindings path
   failure
   (edits 0)
@@ -51,6 +51,7 @@
         (tx-overlay-bindings overlay) nil
         (tx-overlay-anchor overlay) nil
         (tx-overlay-ribbon-events overlay) nil
+        (tx-overlay-lineage overlay) nil
         (tx-overlay-edits overlay) 0
         (tx-overlay-match-left overlay) +match-limit+
         (tx-overlay-vm-left overlay) +vm-limit+
@@ -62,6 +63,26 @@
         (tx-overlay-patch-paid-in overlay) 0
         (tx-overlay-patch-paid-out overlay) 0
         (tx-overlay-peak-frames overlay) 0))
+
+(defun require-lineage-boundary (world)
+  (when (and (world-scratch world) (tx-overlay-ticket (world-scratch world)))
+    (error "Lineage capture requires a world with no open transaction.")))
+
+(defun call-with-lineage (world function &key (window 256) emit)
+  "Call FUNCTION with no arguments and return a recorder for committed transactions.
+EMIT, when supplied, receives a detached event after each completed transaction or step."
+  (check-type window (integer 0))
+  (when *lineage* (error "Cannot nest lineage capture sessions."))
+  (require-lineage-boundary world)
+  (let* ((*lineage* (make-lineage world (make-array window :initial-element nil)))
+         (*lineage-emit* emit))
+    (unwind-protect
+         (progn (funcall function)
+                (require-lineage-boundary world)
+                *lineage*)
+      (setf (lineage-world *lineage*) nil)
+      (clrhash (lineage-row-writers *lineage*))
+      (clrhash (lineage-code-writers *lineage*)))))
 
 (defun begin-tx (world payer &key actor anchor scope-path)
   "Reserve the world's overlay and pay the 1 U attempt fee at PAYER."
@@ -94,6 +115,8 @@
                      (tx-overlay-parent-scope overlay) (and owner (scope-at-path world (butlast scope-path)))
                      (tx-overlay-parent-owner overlay) (and owner (owner-at-path world (butlast scope-path)))
                      (tx-overlay-payer overlay) payer
+                     (tx-overlay-lineage overlay) (when (tracing-world-p world)
+                                                    (make-lineage-transaction *lineage*))
                      (tx-overlay-actor overlay) actor-identity
                      (tx-overlay-anchor overlay) anchor-identity)
                (values ticket :ready)))))))
@@ -136,6 +159,8 @@
                (< (handle-id ref) (length (entity-table-rows table))))
       (let ((row (projected-row (tx-overlay-vertices overlay) table (handle-id ref))))
         (when (and row (eq ref (vertex-handle row)))
+          (let ((trace (tx-overlay-lineage overlay)))
+            (when trace (note-lineage-vertex trace row (tx-overlay-path overlay))))
           row)))))
 
 (defun projected-port (overlay ref slot)
@@ -381,6 +406,56 @@
         (unless row
           (vector-push id free))))))
 
+(defun lineage-vertex-value (row)
+  (when row
+    (list :ref (ref-identity (vertex-handle row)) :patch (vertex-patch row)
+          :state (vertex-state row) :role (vertex-role row)
+          :ribbon-version (when (vertex-carrier row) (carrier-version (vertex-carrier row))))))
+
+(defun lineage-edge-value (row)
+  (when row
+    (list :ref (ref-identity (hedge-handle row)) :payer (hedge-payer row)
+          :endpoints (loop for end in (hedge-endpoints row)
+                           collect (list (ref-identity (endpoint-vertex end)) (endpoint-port end))))))
+
+(defun lineage-effects (layer table ids describe-row)
+  (loop for id in ids
+        collect (list :slot id :before (funcall describe-row (row-at table id))
+                      :after (funcall describe-row (gethash id (tx-layer-rows layer))))))
+
+(defun lineage-pool-delta (overlay)
+  ;; BEGIN-TX already paid the attempt fee in the live pool.
+  (let ((matter 0) (active -1) (spent 1))
+    (maphash (lambda (pool staged)
+               (incf matter (- (patch-matter staged) (patch-matter pool)))
+               (incf active (- (patch-active staged) (patch-active pool)))
+               (incf spent (- (patch-spent staged) (patch-spent pool))))
+             (tx-overlay-pools overlay))
+    (list :matter matter :active active :spent spent)))
+
+(defun prepare-lineage-event (world overlay trace vertex-ids edge-ids)
+  (let* ((scope (tx-overlay-scope overlay))
+         (vertices (tx-overlay-vertices overlay))
+         (actor (tx-overlay-actor overlay)))
+    (setf (lineage-transaction-rows trace)
+          (loop for id in vertex-ids
+                for row = (gethash id (tx-layer-rows vertices))
+                when row collect row))
+    (copy-tree
+     (list :type :lineage-event :schema +lineage-schema+ :id nil
+           :attempt (world-attempt-clock world) :fast-epoch (world-fast-epoch world)
+           :upkeep-epoch (world-upkeep-epoch world) :payer (tx-overlay-payer overlay)
+           :scope-path (tx-overlay-path overlay) :actor actor :anchor (tx-overlay-anchor overlay)
+           :origin (if actor :endogenous :fixture)
+           :dependencies (reverse (lineage-transaction-reads trace))
+           :dependencies-truncated (lineage-transaction-truncated-p trace)
+           :vertex-effects (lineage-effects vertices (scope-vertices scope)
+                                            vertex-ids #'lineage-vertex-value)
+           :edge-effects (lineage-effects (tx-overlay-edges overlay) (scope-edges scope)
+                                          edge-ids #'lineage-edge-value)
+           :staged-pool-delta (lineage-pool-delta overlay)
+           :structural-ancestry (reverse (tx-overlay-ribbon-events overlay))))))
+
 (defun commit-tx (tx)
   (let ((world (transaction-world tx))
         (overlay (active-overlay tx)))
@@ -388,12 +463,15 @@
     (when (tx-overlay-failure overlay)
       (return-from commit-tx (prog1 (tx-overlay-failure overlay) (abort-tx tx))))
     ;; Prepare the write order before publishing any part of the event.
-    (let* ((vertices (tx-overlay-vertices overlay))
+    (let* ((trace (tx-overlay-lineage overlay))
+           (trace (and trace (eq *lineage* (lineage-transaction-recorder trace)) trace))
+           (vertices (tx-overlay-vertices overlay))
            (edges (tx-overlay-edges overlay))
            (ports (tx-overlay-ports overlay))
            (vertex-ids (sorted-keys (tx-layer-rows vertices)))
            (edge-ids (sorted-keys (tx-layer-rows edges)))
-           (port-ids (sorted-keys ports)))
+           (port-ids (sorted-keys ports))
+           (event (when trace (prepare-lineage-event world overlay trace vertex-ids edge-ids))))
       (when (or (plusp (length (tx-layer-allocations vertices)))
                 (some (lambda (id)
                         (let ((before (row-at (scope-vertices (tx-overlay-scope overlay)) id))
@@ -413,24 +491,26 @@
                   (world-schedule world) nil))
           (when (or vertex-ids edge-ids port-ids (tx-overlay-bindings overlay))
             (setf (carrier-program owner) :unread)
-            (incf (carrier-version owner))))))
-    ;; Pool and mailbox writes have independent keys. Publication order cannot affect their values.
-    (maphash #'publish-pool (tx-overlay-pools overlay))
-    (maphash (lambda (mailboxes updates)
-               (maphash (lambda (index value) (setf (aref mailboxes index) value)) updates))
-             (tx-overlay-mailboxes overlay))
-    (dolist (event (nreverse (tx-overlay-ribbon-events overlay)))
-      (publish-ribbon-event world event))
-    (incf (world-committed-calls world) (tx-overlay-calls overlay))
-    (when *boundary-traffic*
-      (incf (boundary-traffic-signals *boundary-traffic*) (tx-overlay-boundary-signals overlay))
-      (incf (boundary-traffic-paid-active *boundary-traffic*) (tx-overlay-boundary-active overlay))
-      (incf (boundary-traffic-paid-matter *boundary-traffic*) (tx-overlay-boundary-matter overlay)))
-    (when *patch-activity*
-      (incf (patch-activity-paid-in *patch-activity*) (tx-overlay-patch-paid-in overlay))
-      (incf (patch-activity-paid-out *patch-activity*) (tx-overlay-patch-paid-out overlay)))
-    (clear-overlay overlay)
-    :commit-ok))
+            (incf (carrier-version owner))
+            (when trace (push owner (lineage-transaction-carriers trace))))))
+      ;; Pool and mailbox writes have independent keys. Publication order cannot affect their values.
+      (maphash #'publish-pool (tx-overlay-pools overlay))
+      (maphash (lambda (mailboxes updates)
+                 (maphash (lambda (index value) (setf (aref mailboxes index) value)) updates))
+               (tx-overlay-mailboxes overlay))
+      (dolist (ribbon-event (nreverse (tx-overlay-ribbon-events overlay)))
+        (publish-ribbon-event world ribbon-event))
+      (incf (world-committed-calls world) (tx-overlay-calls overlay))
+      (when *boundary-traffic*
+        (incf (boundary-traffic-signals *boundary-traffic*) (tx-overlay-boundary-signals overlay))
+        (incf (boundary-traffic-paid-active *boundary-traffic*) (tx-overlay-boundary-active overlay))
+        (incf (boundary-traffic-paid-matter *boundary-traffic*) (tx-overlay-boundary-matter overlay)))
+      (when *patch-activity*
+        (incf (patch-activity-paid-in *patch-activity*) (tx-overlay-patch-paid-in overlay))
+        (incf (patch-activity-paid-out *patch-activity*) (tx-overlay-patch-paid-out overlay)))
+      (clear-overlay overlay)
+      (when trace (publish-lineage trace event))
+      :commit-ok)))
 
 (defun transact (world payer edit-function &key scope-path)
   "Pay for one attempt, call EDIT-FUNCTION with its ticket, and commit on success."

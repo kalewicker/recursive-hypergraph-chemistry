@@ -13,6 +13,7 @@
            #:world-decoder-mode #:world-editable-ribbons-p #:world-calls-p #:world-cache-p #:world-call-metrics
            #:world-hierarchy-p #:world-interfaces-p #:world-containment-depth #:world-scoped-attempts #:world-ribbon-events #:world-ribbon-event-count
            #:world-ribbon-origin-count
+           #:call-with-lineage #:lineage-count #:lineage-events
            #:begin-tx #:commit-tx #:abort-tx #:transact
            #:tx-flip #:tx-set-bit #:tx-new-atom #:tx-delete-atom
            #:scope-children #:scope-port-edge #:scope-balances #:scope-binding #:scope-mailbox
