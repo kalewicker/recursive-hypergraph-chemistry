@@ -142,10 +142,67 @@
         (assert (search "no eligible same-scope peer" (princ-to-string error)))
         (assert (zerop count))))))
 
+(defun test-relay-flattening-ports-and-stock ()
+  (let* ((source (rhg.probes:make-f18-fixture :matched-controls t))
+         (spec (rhg.probes:f18-control-spec source))
+         (image (rhg.engine::snapshot-world source)))
+    (dolist (mode '(:isolated :in-situ))
+      (dolist (cut '(nil t))
+        (multiple-value-bind (world path) (rhg.probes::prepare-relay-cell source image spec mode :intact 101)
+          (let* ((stock (rhg.probes::structural-opening-balances world))
+                 (inner (rhg.engine:scope-binding world path 0))
+                 (snapshot (rhg.engine::snapshot-carrier
+                            (rhg.engine::vertex-carrier (rhg.engine::owner-at-path world (append path (list inner))))))
+                 (wiring (rhg.probes::flatten-relay world path spec cut))
+                 (upstream (rhg.probes::flat-relay-upstream wiring))
+                 (downstream (rhg.probes::flat-relay-downstream wiring)))
+            (assert (eq upstream (rhg.probes::binary-relay-peer world (rhg.probes::flat-relay-input wiring) 0)))
+            (assert (eq downstream (rhg.probes::binary-relay-peer world (rhg.probes::flat-relay-output wiring) 0)))
+            (assert (not (rhg.engine::vertex-at world (first path))))
+            (assert (equal stock (rhg.probes::structural-opening-balances world)))
+            (assert (equal snapshot (rhg.engine::snapshot-carrier
+                                     (rhg.engine::vertex-carrier (rhg.engine::vertex-at world upstream)))))
+            (if cut
+                (assert (not (rhg.engine:port-edge world upstream 1)))
+                (assert (eq downstream (rhg.probes::binary-relay-peer world upstream 1))))))))
+    (assert (equal image (rhg.engine::snapshot-world source)))))
+
+(defun test-relay-independent-child-panel ()
+  (let* ((source (rhg.probes:make-f18-fixture :matched-controls t))
+         (spec (rhg.probes:f18-control-spec source))
+         (rows nil))
+    (uiop:with-temporary-file (:pathname checkpoint)
+      :close-stream
+      (assert (handler-case
+                  (progn (rhg.probes:run-relay-structure-panel checkpoint spec '(101) 8191
+                                                            (lambda (row) (push row rows)))
+                         nil)
+                (error (condition) (search "requires 8192 attempts" (princ-to-string condition)))))
+      (assert (null rows))
+      (rhg.engine:checkpoint-world source checkpoint)
+      (let ((original (uiop:read-file-string checkpoint)))
+        (assert (= 8192 (rhg.probes:run-relay-structure-panel checkpoint spec '(101) 8192
+                                                              (lambda (row) (push row rows)))))
+        (assert (string= original (uiop:read-file-string checkpoint))))
+      (assert (= 16 (length rows)))
+      (dolist (row rows)
+        (assert (eq :complete (getf row :status)))
+        (assert (= 512 (getf row :attempts)))
+        (assert (= (if (and (not (eq :severed-union (getf row :arm)))
+                            (member (getf row :stimulus) '(:pulse :local-pulse))) 1 0)
+                   (getf row :response))))
+      (let ((parent (find-if (lambda (row) (and (eq :isolated (getf row :mode))
+                                               (eq :severed-union (getf row :arm)))) rows))
+            (a (find :input-child rows :key (lambda (row) (getf row :arm))))
+            (b (find :output-child rows :key (lambda (row) (getf row :arm)))))
+        (dolist (key '(:opening-matter :opening-active :opening-spent))
+          (assert (= (getf parent key) (+ (getf a key) (getf b key)))))))))
+
 (defun run-probe-tests ()
   (dolist (test '(test-probe-forks-and-matched-interventions test-f18-relay-calibration
                   test-probe-panel-admission test-probe-shuffle-and-ablation-invariants
-                  test-probe-extended-controls test-probe-rejects-unmatched-ablation))
+                  test-probe-extended-controls test-probe-rejects-unmatched-ablation
+                  test-relay-flattening-ports-and-stock test-relay-independent-child-panel))
     (funcall test)
     (format t "~A passed.~%" test))
-  (format t "M7 relay probe calibration: 6 checks passed.~%"))
+  (format t "M7 relay probe calibration: 8 checks passed.~%"))

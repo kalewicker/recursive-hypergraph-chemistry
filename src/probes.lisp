@@ -1,6 +1,7 @@
 (defpackage #:rhg.probes
   (:use #:cl)
-  (:export #:make-relay-spec #:run-relay-panel #:make-f18-fixture #:f18-spec #:f18-control-spec))
+  (:export #:make-relay-spec #:run-relay-panel #:make-f18-fixture #:f18-spec #:f18-control-spec
+           #:run-relay-structure-panel))
 
 (in-package #:rhg.probes)
 
@@ -47,37 +48,43 @@
                      do (push (rhg.engine::vertex-carrier row) pending)))
     (values matter active spent)))
 
+(defun make-probe-arena (source seed matter active spent)
+  (rhg.engine:make-flat-world
+   :width 1 :height 1 :seed seed :reserves (list (list 0 matter active spent))
+   :upkeep (rhg.engine:world-upkeep-enabled-p source)
+   :decoder-mode (rhg.engine:world-decoder-mode source)
+   :editable-ribbons (rhg.engine:world-editable-ribbons-p source)
+   :hierarchy (rhg.engine:world-hierarchy-p source)
+   :interfaces (rhg.engine:world-interfaces-p source)
+   :interior-contacts (rhg.engine::world-interior-contacts source)
+   :calls (rhg.engine:world-calls-p source) :cache (rhg.engine:world-cache-p source)))
+
+(defun copy-probe-root-row (arena scope row)
+  (let* ((carrier (rhg.engine::vertex-carrier row))
+         (body (when carrier
+                 (rhg.engine::restore-ribbon-carrier (rhg.engine::snapshot-carrier carrier) :rhg-ribbon-7)))
+         (ref (rhg.engine::insert-row (rhg.engine::world-vertices arena) :vertex
+                 (lambda (id)
+                   (rhg.engine::make-vertex id 0 (rhg.engine::vertex-state row)
+                                            (rhg.engine::vertex-role row) body))))
+         (offset (rhg.engine::port-index (rhg.engine::vertex-handle row) 0)))
+    (incf (rhg.engine::patch-children (aref (rhg.engine::world-patches arena) 0)))
+    (replace (rhg.engine::scope-mailboxes (rhg.engine::world-root arena))
+             (rhg.engine::scope-mailboxes scope)
+             :start1 (rhg.engine::port-index ref 0)
+             :start2 offset :end2 (+ offset rhg.engine::+port-slots+))
+    ref))
+
 (defun isolate-candidate (source path seed)
   (let* ((row (rhg.engine::owner-at-path source path))
          (carrier (rhg.engine::vertex-carrier row)))
     (multiple-value-bind (matter active spent) (subtree-resources carrier)
-      (let* ((arena (rhg.engine:make-flat-world
-                     :width 1 :height 1 :seed seed
-                     :reserves (list (list 0 matter (+ active +isolated-active+) spent))
-                     :upkeep (rhg.engine:world-upkeep-enabled-p source)
-                     :decoder-mode (rhg.engine:world-decoder-mode source)
-                     :editable-ribbons (rhg.engine:world-editable-ribbons-p source)
-                     :hierarchy (rhg.engine:world-hierarchy-p source)
-                     :interfaces (rhg.engine:world-interfaces-p source)
-                     :interior-contacts (rhg.engine::world-interior-contacts source)
-                     :calls (rhg.engine:world-calls-p source)
-                     :cache (rhg.engine:world-cache-p source)))
-             (body (rhg.engine::restore-ribbon-carrier (rhg.engine::snapshot-carrier carrier) :rhg-ribbon-7))
+      (let* ((arena (make-probe-arena source seed matter (+ active +isolated-active+) spent))
              (patch (aref (rhg.engine::world-patches arena) 0))
-             (ref (rhg.engine::insert-row (rhg.engine::world-vertices arena) :vertex
-                     (lambda (id)
-                       (rhg.engine::make-vertex id 0 (rhg.engine::vertex-state row)
-                                                (rhg.engine::vertex-role row) body)))))
+             (ref (copy-probe-root-row arena (rhg.engine::scope-at-path source (butlast path)) row)))
         (setf (rhg.engine::patch-matter patch) 0
               (rhg.engine::patch-active patch) +isolated-active+
-              (rhg.engine::patch-spent patch) 0
-              (rhg.engine::patch-children patch) 1)
-        (let* ((parent (rhg.engine::scope-at-path source (butlast path)))
-               (offset (rhg.engine::port-index (rhg.engine::vertex-handle row) 0)))
-          (replace (rhg.engine::scope-mailboxes (rhg.engine::world-root arena))
-                   (rhg.engine::scope-mailboxes parent)
-                   :start1 (rhg.engine::port-index ref 0)
-                   :start2 offset :end2 (+ offset rhg.engine::+port-slots+)))
+              (rhg.engine::patch-spent patch) 0)
         (rhg.engine:validate-world arena)
         (values arena (list ref))))))
 
@@ -190,16 +197,14 @@
         (rhg.engine:validate-world world)
         (values world candidate ablated)))))
 
-(defun relay-cell (source image spec mode arm seed stimulus)
-  (multiple-value-bind (world candidate ablated) (prepare-relay-cell source image spec mode arm seed)
-    (let* ((parent (butlast candidate))
-           (ref (car (last candidate)))
-           (row (rhg.engine::owner-at-path world candidate))
-           (payer (if parent 0 (rhg.engine::vertex-patch row)))
-           (steps (relay-spec-attempts spec))
-           (stimulus-result (when (eq stimulus :pulse)
+(defun measure-relay (world mode arm seed stimulus steps parent input input-port output output-port &optional ablated)
+  (flet ((output-live-p ()
+           (and (or (null parent) (rhg.engine::owner-at-path world parent))
+                (rhg.engine::scope-vertex (rhg.engine::scope-at-path world parent) output))))
+    (let* ((payer (if parent 0 (rhg.engine::vertex-patch (rhg.engine::vertex-at world input))))
+           (stimulus-result (when (member stimulus '(:pulse :local-pulse))
                               (rhg.engine:transact world payer
-                                (lambda (tx) (rhg.engine:tx-send tx ref (relay-spec-input-port spec) 1))
+                                (lambda (tx) (rhg.engine:tx-send tx input input-port 1))
                                 :scope-path parent)))
            (traffic (rhg.engine:make-boundary-traffic))
            (before (rhg.engine:world-call-metrics world))
@@ -208,13 +213,13 @@
       (loop for step from 1 to steps
             do (when (eq :commit-ok (rhg.engine:step-world world :boundary-traffic traffic)) (incf commits))
                (when (and (null hit)
-                          (rhg.engine::owner-at-path world candidate)
-                          (eql 1 (rhg.engine:scope-mailbox world parent ref (relay-spec-output-port spec))))
+                          (output-live-p)
+                          (eql 1 (rhg.engine:scope-mailbox world parent output output-port)))
                  (setf hit step)))
       (rhg.engine:validate-world world)
       (let ((after (rhg.engine:world-call-metrics world))
             (status (cond ((and stimulus-result (not (eq :commit-ok stimulus-result))) :stimulus-rejected)
-                          ((null (rhg.engine::owner-at-path world candidate)) :target-lost)
+                          ((not (output-live-p)) :target-lost)
                           (t :complete))))
         (list :mode mode :arm arm :seed seed :stimulus stimulus :status status
               :stimulus-result stimulus-result :attempts steps :response (when (eq status :complete) (if hit 1 0))
@@ -224,12 +229,21 @@
               :match-checks (- (getf after :match-checks) (getf before :match-checks))
               :vm-instructions (- (getf after :vm-instructions) (getf before :vm-instructions)))))))
 
+(defun relay-cell (source image spec mode arm seed stimulus)
+  (multiple-value-bind (world candidate ablated) (prepare-relay-cell source image spec mode arm seed)
+    (let ((ref (car (last candidate))))
+      (measure-relay world mode arm seed stimulus (relay-spec-attempts spec) (butlast candidate)
+                     ref (relay-spec-input-port spec) ref (relay-spec-output-port spec) ablated))))
+
+(defun validate-probe-seeds (seeds)
+  (unless (and seeds (every (lambda (seed) (typep seed 'rhg.util:u64)) seeds)
+               (= (length seeds) (length (remove-duplicates seeds))))
+    (error "Probe seeds must be a nonempty roster of distinct u64 values.")))
+
 (defun run-relay-panel (checkpoint spec seeds attempt-budget emit &key (arms *relay-arms*))
   "Run a fixed paired panel from a saved state, with admission by total scheduled attempts."
   (check-type attempt-budget rhg.util:u64)
-  (unless (and seeds (every (lambda (seed) (typep seed 'rhg.util:u64)) seeds)
-               (= (length seeds) (length (remove-duplicates seeds))))
-    (error "Probe seeds must be a nonempty roster of distinct u64 values."))
+  (validate-probe-seeds seeds)
   (unless (and arms (every (lambda (arm) (member arm *extended-relay-arms*)) arms)
                (= (length arms) (length (remove-duplicates arms))))
     (error "Probe arms must be a nonempty roster of distinct supported arms."))

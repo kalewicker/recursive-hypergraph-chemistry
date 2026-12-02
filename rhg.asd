@@ -47,7 +47,8 @@
   :depends-on ("rhg/engine")
   :serial t
   :components ((:file "src/probes")
-               (:file "src/relay-fixture")))
+               (:file "src/relay-fixture")
+               (:file "src/relay-structure")))
 
 (asdf:defsystem "rhg/tests"
   :depends-on ("rhg/cli" "rhg/probes")
