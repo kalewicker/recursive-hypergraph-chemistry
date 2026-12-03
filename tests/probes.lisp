@@ -463,12 +463,13 @@
      (lambda (tx) (rhg.engine:tx-add-edge tx (list anchor 0) (list partner 0))))
     (rhg.engine::ensure-schedule source)
     (let ((opening (rhg.engine::snapshot-world source)))
-      (flet ((run (registered-partner)
+      (flet ((run (registered-partner &optional reversion)
                (setf rows nil)
                (rhg.probes:run-flat-rule-panel
                 source identity '(711) (rhg.probes:make-probe-budget 200000) 12000 1000
                 (lambda (row) (push row rows)) :preview t
-                :anchor-roster (list (cons 711 anchor-id)) :partner-identity registered-partner)))
+                :anchor-roster (list (cons 711 anchor-id)) :partner-identity registered-partner
+                :ribbon-reversion reversion)))
         (assert (= 8 (getf (run partner-id) :complete)))
         (dolist (row rows)
           (let* ((bits (getf row :endpoint-bits))
@@ -480,20 +481,29 @@
                         (getf row :outcome)))))
         (assert (= 0 (getf (run (list (first partner-id) (1+ (second partner-id)))) :complete)))
         (assert (= 8 (length rows)))
-        (assert (every (lambda (row) (eq :partner-unavailable (getf row :status))) rows)))
+        (assert (every (lambda (row) (eq :partner-unavailable (getf row :status))) rows))
+        (assert (= 4 (getf (run partner-id '(1 66 2)) :complete)))
+        (dolist (row rows)
+          (let* ((restored (eq :ancestral (getf row :arm)))
+                 (hit (= (if restored 0 1) (second (getf row :endpoint-bits)))))
+            (assert (= (if restored 2 66) (getf row :trial-byte)))
+            (assert (equal (when hit (list anchor-id)) (getf row :state-changed-refs)))))
+        (assert (= 0 (getf (run partner-id '(1 2 66)) :complete)))
+        (assert (= 4 (length rows)))
+        (assert (every (lambda (row) (eq :ribbon-reversion-unavailable (getf row :status))) rows)))
       (let* ((meter (rhg.engine:make-work-meter))
              (success (rhg.engine:call-with-work-meter
                        meter (lambda ()
-                               (rhg.probes::flat-endpoint-cell source identity 711 :sham
-                                                               anchor-id partner-id '(0 1))))))
+                               (rhg.probes::flat-endpoint-cell source identity 711 :ancestral
+                                                               anchor-id partner-id '(0 0) '(1 66 2))))))
         (assert (eq :would-commit (getf success :outcome)))
         (loop for limit below (rhg.engine:work-meter-total meter)
               do (assert (handler-case
                              (progn
                                (rhg.engine:call-with-work-meter
                                 (rhg.engine:make-work-meter limit)
-                                (lambda () (rhg.probes::flat-endpoint-cell source identity 711 :sham
-                                                                         anchor-id partner-id '(0 1))))
+                                (lambda () (rhg.probes::flat-endpoint-cell source identity 711 :ancestral
+                                                                         anchor-id partner-id '(0 0) '(1 66 2))))
                                nil)
                            (rhg.engine:work-exhausted () t)))
                  (rhg.engine::require-lineage-boundary source)

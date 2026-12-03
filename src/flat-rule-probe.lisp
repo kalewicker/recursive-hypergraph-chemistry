@@ -143,7 +143,29 @@
                (equal identity (rhg.engine::ref-identity (rhg.engine::vertex-handle row))))
       row)))
 
-(defun flat-endpoint-cell (fork identity seed arm anchor-identity partner-identity bits)
+(defun call-with-flat-ribbon-reversion (fork identity arm reversion run)
+  (destructuring-bind (cursor derived ancestral) reversion
+    (let* ((ref (first (resolve-path fork (list identity))))
+           (carrier (rhg.engine::vertex-carrier (rhg.engine::vertex-at fork ref)))
+           (tokens (rhg.engine::ribbon-references carrier 0))
+           (target (nth cursor tokens))
+           (rows (rhg.engine::entity-table-rows
+                  (rhg.engine::scope-vertices (rhg.engine::carrier-scope carrier))))
+           (index (when target (rhg.engine:handle-id target)))
+           (original (when index (aref rows index)))
+           (trial-byte (if (eq arm :ancestral) ancestral derived)))
+      (rhg.engine::charge-work :readouts (length tokens))
+      (unless (and original (= derived (rhg.engine::token-byte original)))
+        (return-from call-with-flat-ribbon-reversion (list :status :ribbon-reversion-unavailable)))
+      (rhg.engine::charge-work :edits)
+      (unwind-protect
+           (progn
+             (setf (aref rows index) (rhg.engine::token-vertex target trial-byte))
+             (append (funcall run)
+                     (list :ribbon-cursor cursor :source-byte derived :trial-byte trial-byte)))
+        (setf (aref rows index) original)))))
+
+(defun flat-endpoint-cell (fork identity seed arm anchor-identity partner-identity bits &optional reversion)
   (rhg.engine::charge-work :readouts 3)
   (let* ((anchor (flat-primitive-row fork anchor-identity))
          (partner (flat-primitive-row fork partner-identity))
@@ -169,8 +191,12 @@
                    (aref rows partner-index)
                    (rhg.engine::make-vertex partner-ref (rhg.engine::vertex-patch partner) (second bits)
                                             (rhg.engine::vertex-role partner)))
-             (flat-rule-cell fork identity seed arm #'preview-flat-attempt
-                             :anchor-identity anchor-identity :record-state-refs t))
+             (flet ((preview ()
+                      (flat-rule-cell fork identity seed (if reversion :sham arm) #'preview-flat-attempt
+                                      :anchor-identity anchor-identity :record-state-refs t)))
+               (if reversion
+                   (call-with-flat-ribbon-reversion fork identity arm reversion #'preview)
+                   (preview))))
         (setf (aref rows anchor-index) anchor
               (aref rows partner-index) partner)))))
 
@@ -190,7 +216,7 @@
           :recycled recycled :trial-active (+ active recycled) :trial-spent (- spent recycled))))
 
 (defun run-flat-rule-panel (source identity seeds budget setup-limit cell-limit emit
-                            &key preview active-floor anchor-roster partner-identity)
+                            &key preview active-floor anchor-roster partner-identity ribbon-reversion)
   "Reserve paired flat-world probes. PREVIEW stages each reaction on one restored world."
   (validate-probe-seeds seeds)
   (check-type setup-limit (integer 1))
@@ -206,12 +232,21 @@
                  (rhg.engine::checkpoint-identity-p partner-identity nil)
                  (every (lambda (entry) (rhg.engine::checkpoint-identity-p (cdr entry) nil)) anchor-roster))
       (error "An endpoint panel requires generation-qualified anchor and partner assignments.")))
+  (when ribbon-reversion
+    (destructuring-bind (cursor derived ancestral) ribbon-reversion
+      (unless (and partner-identity (typep cursor '(integer 1))
+                   (typep derived '(unsigned-byte 7)) (typep ancestral '(unsigned-byte 7))
+                   (/= derived ancestral))
+        (error "A ribbon reversion requires an endpoint pair and distinct nonhead token values."))))
   (unless (and (eq :strict (rhg.engine:world-decoder-mode source))
                (not (rhg.engine:world-hierarchy-p source))
                (not (rhg.engine:world-interfaces-p source))
                (not (rhg.engine:world-calls-p source)))
     (error "The flat-rule panel requires a strict flat world without interfaces or calls."))
-  (let* ((conditions (if partner-identity '((0 0) (0 1) (1 0) (1 1)) '(nil)))
+  (let* ((conditions (cond (ribbon-reversion '((0 0) (0 1)))
+                           (partner-identity '((0 0) (0 1) (1 0) (1 1)))
+                           (t '(nil))))
+         (arms (if ribbon-reversion '(:sham :ancestral) '(:sham :disabled)))
          (planned (* 2 (length seeds) (length conditions)))
          (reserved (+ setup-limit (* planned cell-limit)))
          (used 0) (complete 0)
@@ -262,12 +297,13 @@
                (dolist (seed seeds)
                  (let ((anchor (cdr (assoc seed assigned))))
                    (dolist (bits conditions)
-                     (dolist (arm '(:sham :disabled))
+                     (dolist (arm arms)
                        (let ((row
                                (if image
                                    (metered cell-limit
                                      (lambda ()
-                                       (cond (bits (flat-endpoint-cell fork identity seed arm anchor partner-identity bits))
+                                       (cond (bits (flat-endpoint-cell fork identity seed arm anchor partner-identity
+                                                                       bits ribbon-reversion))
                                              (anchor-roster
                                               (flat-rule-cell fork identity seed arm #'preview-flat-attempt
                                                               :anchor-identity anchor))

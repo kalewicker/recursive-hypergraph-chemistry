@@ -20,6 +20,8 @@
 (defconstant +endpoint-seed+ 711)
 (defparameter *endpoint-anchor* '(38 1))
 (defparameter *endpoint-partner* '(39 1))
+(defconstant +reversion-seed+ 712)
+(defconstant +reversion-edit-attempt+ 814)
 
 (defun shared-probe-budget ()
   (rhg.probes:make-probe-budget (* 4 +paired-cap+)))
@@ -39,9 +41,11 @@
     (rhg.probes::fixture-edit world nil (lambda (tx) (rhg.engine:tx-new-atom tx 0)))
     (collect-panel world (rhg.engine::ref-identity actor) preview)))
 
+(defun fresh-e02-world ()
+  (rhg.engine:make-world (rhg.config:read-config (merge-pathnames "configs/E02.sexp" *root*))))
+
 (defun first-native-candidate (measure)
-  (let* ((config (rhg.config:read-config (merge-pathnames "configs/E02.sexp" *root*)))
-         (world (rhg.engine:make-world config))
+  (let* ((world (fresh-e02-world))
          (baseline (mapcar (lambda (rule) (getf rule :signature)) (rhg.engine:capture-rule-population world)))
          (stride (* rhg.engine:+fast-epoch-attempts+ rhg.engine::+fast-epochs-per-upkeep+)))
     (loop for epoch from 1 to 4
@@ -131,6 +135,62 @@
                          (collect-endpoint-panel world identity budget))
           :remaining (rhg.probes:probe-work-remaining budget))))
 
+(defun trace-reversion-edit (identity)
+  (let* ((world (fresh-e02-world))
+         (ref (first (rhg.probes::resolve-path world (list identity))))
+         (authored (coerce (rhg.engine:ribbon-bytes world ref) 'list)))
+    (rhg.engine:run-world world (1- +reversion-edit-attempt+))
+    (let ((before (rhg.engine:ribbon-bytes world ref))
+          (version (rhg.engine:ribbon-version world ref))
+          (count (rhg.engine:world-ribbon-event-count world)))
+      (rhg.engine:run-world world +reversion-edit-attempt+)
+      (let* ((after (rhg.engine:ribbon-bytes world ref))
+             (event (car (last (rhg.engine:world-ribbon-events world))))
+             (cursor (getf (getf event :details) :cursor)))
+        (unless (and (= 16 version) (= 17 (rhg.engine:ribbon-version world ref))
+                     (= (1+ count) (rhg.engine:world-ribbon-event-count world))
+                     (eq :endogenous (getf event :origin)) (eq :edit-data (getf event :operation))
+                     (equal (getf event :target) (append identity (list version)))
+                     (eql +reversion-edit-attempt+ (getf event :attempt))
+                     (eql 17 (getf event :new-version))
+                     (eql 1 (getf (getf event :details) :mode)) (eql 1 cursor)
+                     (= (length before) (length after))
+                     (loop for predecessor across before for successor across after for index from 0
+                           always (= successor (if (= index cursor) (logxor predecessor #x40) predecessor))))
+          (error "The registered single-token ancestor could not be verified."))
+        (list :event event :authored-bytes authored :ancestral-bytes (coerce before 'list)
+              :derived-bytes (coerce after 'list) :reversion (list cursor (aref after cursor)
+                                                               (aref before cursor)))))))
+
+(defun collect-reversion-panel (world identity budget reversion)
+  (let* ((rows nil)
+         (result (rhg.probes:run-flat-rule-panel
+                  world identity (list +reversion-seed+) budget 166000 1000
+                  (lambda (row) (push row rows)) :preview t :active-floor +funded-floor+
+                  :anchor-roster (list (cons +reversion-seed+ *endpoint-anchor*))
+                  :partner-identity *endpoint-partner* :ribbon-reversion reversion)))
+    (append result (list :remaining (rhg.probes:probe-work-remaining budget) :rows (nreverse rows)))))
+
+(defun reversion-native-follow-up (world identity)
+  (unless (and (equal identity '(265 1)) (= 1 (rhg.engine:world-upkeep-epoch world)))
+    (error "The native candidate does not match the registered ancestral-reversion panel."))
+  (let* ((history (trace-reversion-edit identity))
+         (derived (getf history :derived-bytes))
+         (reversion (getf history :reversion))
+         (ref (first (rhg.probes::resolve-path world (list identity))))
+         (budget (shared-probe-budget)))
+    (unless (equal derived (coerce (rhg.engine:ribbon-bytes world ref) 'list))
+      (error "The detection encoding differs from the verified descendant."))
+    (let* ((detection (collect-reversion-panel world identity budget reversion))
+           (loss (follow-candidate-signature world identity 21)))
+      (list :history history :due-epoch 21 :terminal-attempt (rhg.engine:world-attempt-clock world)
+            :first-absence loss :detection detection
+            :follow-up (cond (loss (list :status :candidate-absent :planned 4 :complete 0 :work 0))
+                             ((not (equal derived (coerce (rhg.engine:ribbon-bytes world ref) 'list)))
+                              (list :status :encoding-changed :planned 4 :complete 0 :work 0))
+                             (t (collect-reversion-panel world identity budget reversion)))
+            :remaining (rhg.probes:probe-work-remaining budget)))))
+
 (defun profile-native-checkpoint (world identity)
   (multiple-value-bind (image capture) (measure-work (lambda () (rhg.engine::snapshot-world world)))
     (multiple-value-bind (copy copy-work) (measure-work (lambda () (rhg.engine::copy-checkpoint-state image)))
@@ -175,6 +235,11 @@
                         :method :funded-endpoint-bits :active-floor +funded-floor+
                         :seed +endpoint-seed+ :anchor *endpoint-anchor* :partner *endpoint-partner*
                         :native (first-native-candidate #'endpoint-native-follow-up)))
-                 (t (error "Expected no arguments, profile, preview, funded, fixed-anchors, or endpoint-bits.")))
+                 ((equal arguments '("ancestral"))
+                  (list :schema 1 :work-schema rhg.engine:+work-schema+ :cap +paired-cap+
+                        :method :funded-ancestral-reversion :active-floor +funded-floor+
+                        :seed +reversion-seed+ :anchor *endpoint-anchor* :partner *endpoint-partner*
+                        :native (first-native-candidate #'reversion-native-follow-up)))
+                 (t (error "Expected no arguments, profile, preview, funded, fixed-anchors, endpoint-bits, or ancestral.")))
            :pretty nil))
   (terpri))

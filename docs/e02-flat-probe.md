@@ -107,3 +107,19 @@ All 16 trials completed for 320,921 work, leaving 27,732. The partner's assigned
 Every positive trial identified slot 38 generation 1 as the only vertex with a staged bit change. Under the funded assay, setting the partner's bit to 1 was sufficient for a flip in the detection graph, and clearing it blocked the flip in the follow-up graph. This establishes the bit requirement for this ribbon and the registered endpoint pair at these two checkpoints.
 
 All trials agreed with committing clones. The full report and the older fixed-anchor and funded reports reproduced byte for byte. Local evidence is in `runs/e02-flat-endpoint-bits-001/report.sexp`, SHA-256 `4d88ed817296fbfebf6113f0db998f8111f75b564ff8994961c22bbb633b38b1`.
+
+## Ancestral token restoration
+
+Replay the first native candidate's endogenous edit at attempt 814. Capture the full version-16 encoding before the attempt and the version-17 encoding after. Require an exact one-token flag change at cursor 1 and record the target, actor, and attempt. Use the verified descendant at epoch 1 and again at epoch 21. An absent candidate or a changed encoding leaves the follow-up trials unstarted.
+
+Use the same generation-qualified anchor and partner. Hold the anchor bit at 0 and assign partner bit 0 or 1. In each condition write the original derived byte in the sham and the immediate ancestral byte in the restoration arm. The edited location, chain length, bindings, funding, and matcher seed 712 are matched. The expected flip is on partner bit 1 for the sham and partner bit 0 for the restoration. Count all eight assigned trials and reserve 166,000 setup work plus 1,000 per trial for each checkpoint under the existing 348,653 cap.
+
+```sh
+sbcl --noinform --script scripts/e02-flat-probe.lisp ancestral
+```
+
+All eight trials completed for 320,101 work, leaving 28,552 of the paired cap. The verified edit changed byte 2 to 66 at cursor 1. At both checkpoints, the sham flipped the anchor only with partner bit 1. Restoring byte 2 flipped the anchor only with partner bit 0. Committing clones agreed with every trial.
+
+The single edit controls which partner bit admits a flip on these funded inputs. The opening authored ribbon already encodes the positive partner-bit guard. An assay against the authored encoding would be needed to establish behavioral novelty.
+
+The report and earlier funded, fixed-anchor, and endpoint-bit reports reproduced byte for byte. Local evidence is in `runs/e02-flat-ancestral-001/report.sexp`, SHA-256 `84b4c1992817774702f1d2f6b2ec68117cb89f96ab6d3efe1003bd64695264b9`.
