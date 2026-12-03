@@ -3,7 +3,7 @@
   (:export #:make-relay-spec #:run-relay-panel #:make-f18-fixture #:f18-spec #:f18-control-spec
            #:run-relay-structure-panel #:make-probe-budget #:probe-work-remaining
            #:make-structure-work-limits #:measure-production-work #:run-metered-structure-panel
-           #:run-native-relay-panel))
+           #:run-native-relay-panel #:audit-relay-loss))
 
 (in-package #:rhg.probes)
 
@@ -17,7 +17,7 @@
 (defparameter *relay-stimuli* '(:none :pulse))
 (defconstant +isolated-active+ 256)
 
-(defun resolve-path (world identities)
+(defun resolve-path (world identities &key (errorp t))
   (let ((scope (rhg.engine::world-root world)))
     (loop for (id generation) in identities
           for row = (and (typep id '(integer 0))
@@ -27,7 +27,9 @@
           for ref = (and carrier (rhg.engine::vertex-handle row))
           do (rhg.engine::charge-work :state)
              (unless (and ref (eql generation (rhg.engine:handle-generation ref)))
-               (error "Stale or non-shell probe path component ~S." (list id generation)))
+               (when errorp
+                 (error "Stale or non-shell probe path component ~S." (list id generation)))
+               (return-from resolve-path nil))
              (setf scope (rhg.engine::carrier-scope carrier))
           collect ref)))
 

@@ -34,11 +34,19 @@ A class is counted once. Its due epoch uses the earliest confirmed detection amo
 | --- | --- |
 | `:retained` | The complete retest repeats the response class. |
 | `:not-reproduced` | A completed intact retest trial conflicts with the detected class. |
-| `:lost` | The optional `:loss-epoch` records an observed loss after detection and by the due epoch. A loss entry has no retest CSV. |
+| `:lost` | A documented or replay-verified loss after detection and by the due epoch. A loss entry has no retest CSV. |
 | `:right-censored` | The world completed before the due epoch for a confirmed class. |
 | `:unknown` | Retest evidence is insufficient, including worlds that failed before follow-up. |
 | `:unassessed` | Detection established no eligible class. |
 
 The report includes the authored and candidate rosters, panel coverage, and conservative lower and upper counts over the supplied roster. An unresolved detection earlier than a confirmed class could move that class's due epoch, so the lower count excludes it. Unresolved candidates can increase the upper count, capped by the number of nonquiescent classes outside the known baseline. The point count is available when the bounds agree and the world completed. World outcomes `:failed` and `:unstarted` remain explicit.
 
-The measure checks expression at the registered deadline and incorporates documented earlier losses. It is scoped to the registered candidates and assays. Continuous persistence between observations, dependence on an ancestral edit, and effective functional depth require separate evidence. The evaluator has been checked with synthetic panels for novelty, baseline matches, missing evidence, changed responses, and observed loss. No longitudinal production comparison was performed.
+The measure checks expression at the registered deadline and incorporates documented earlier losses. It is scoped to the registered candidates and assays. Continuous persistence between observations, dependence on an ancestral edit, and effective functional depth require separate evidence.
+
+## Checkpoint-backed loss
+
+A candidate with a confirmed detection can provide `:loss-checkpoint "fixture.sexp"` instead of `:loss-epoch`. Use the F18 checkpoint from the detection epoch boundary with upkeep enabled. The replay freezes the detected outer and inner shell paths, including slot generations, and checks them at completed upkeep boundaries through the due epoch or the world endpoint, whichever comes first. It records the first missing path and opening and terminal logical state checksums. The checkpoint is preserved.
+
+Loss refers to the registered target. A replay with both shell paths still present supplies no response measurement. Use a follow-up panel to assess that response. The manifest still supplies the link between the detection CSV and its checkpoint.
+
+In the archived F18 calibration, the required inner path `((6 3) (2 1))` first failed to resolve at upkeep epoch 4. The replay continued through epoch 20 at attempt 327,680. Two CLI runs gave identical reports and preserved the source files. This was the authored relay used for the baseline and detection, so the retained novel count was zero. [Opening probe results](relay-probe-results.md)

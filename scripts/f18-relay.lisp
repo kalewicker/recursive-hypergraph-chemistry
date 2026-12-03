@@ -87,7 +87,9 @@
                    record)))))
          (report (rhg.observer:score-relay-retention
                   manifest (lambda (panel)
-                             (read-relay-response-rows (merge-pathnames panel directory))))))
+                             (read-relay-response-rows (merge-pathnames panel directory)))
+                  :audit-loss (lambda (checkpoint start end)
+                                (rhg.probes:audit-relay-loss (merge-pathnames checkpoint directory) start end)))))
     (with-standard-io-syntax
       (write report :pretty nil)
       (terpri))))

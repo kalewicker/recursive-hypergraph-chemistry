@@ -95,9 +95,38 @@
             (getf (getf (getf candidate :follow-up) :assay) :discovery-seeds) '(11 22))
       (assert (rejected-p candidate)))))
 
+(defun test-behavior-checkpoint-loss-audit ()
+  (let ((world (rhg.probes:make-f18-fixture)))
+    (uiop:with-temporary-file (:pathname checkpoint)
+      :close-stream
+      (rhg.engine:checkpoint-world world checkpoint)
+      (let* ((before (uiop:read-file-string checkpoint))
+             (candidate (list* :loss-checkpoint (namestring checkpoint)
+                               (retention-test-candidate :relay 0 "both" nil)))
+             (manifest (retention-test-manifest (list candidate) :epoch 20)))
+        (let* ((report (rhg.observer:score-relay-retention
+                        manifest #'retention-test-rows :audit-loss #'rhg.probes:audit-relay-loss))
+               (entry (first (getf report :candidates)))
+               (audit (getf entry :loss-audit))
+               (loss (getf audit :loss)))
+          (assert (eq :lost (getf entry :retention)))
+          (assert (<= 1 (getf loss :epoch) 20))
+          (assert (eql (getf loss :epoch) (getf entry :loss-epoch)))
+          (assert (string= before (uiop:read-file-string checkpoint)))
+          (rhg.engine:run-world world (getf audit :terminal-attempt))
+          (assert (= (getf audit :terminal-checksum)
+                     (rhg.engine::snapshot-checksum (rhg.engine::snapshot-world world))))
+          (setf (getf manifest :terminal-epoch) (1- (getf loss :epoch)))
+          (let* ((short (rhg.observer:score-relay-retention
+                         manifest #'retention-test-rows :audit-loss #'rhg.probes:audit-relay-loss))
+                 (short-entry (first (getf short :candidates))))
+            (assert (eq :right-censored (getf short-entry :retention)))
+            (assert (null (getf (getf short-entry :loss-audit) :loss)))))))))
+
 (defun run-behavior-retention-tests ()
   (dolist (test '(test-behavior-retention-class-count test-behavior-retention-terminal-outcomes
-                 test-behavior-retention-uncertainty test-behavior-retention-invalid-evidence))
+                 test-behavior-retention-uncertainty test-behavior-retention-invalid-evidence
+                 test-behavior-checkpoint-loss-audit))
     (funcall test)
     (format t "~A passed.~%" test))
-  (format t "M7 behavioral retention: 4 checks passed.~%"))
+  (format t "M7 behavioral retention: 5 checks passed.~%"))
