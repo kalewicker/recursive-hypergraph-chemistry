@@ -15,17 +15,43 @@
       (error "Missing retention manifest fields ~S." (set-difference required seen)))))
 
 (defun check-retention-panel (panel)
-  (check-retention-fields panel '(:panel :discovery-seeds :confirmation-seeds))
+  (check-retention-fields panel '(:discovery-seeds :confirmation-seeds) '(:panel :evidence))
   (check-type (getf panel :panel) (or null string))
+  (check-type (getf panel :evidence) (or null string))
+  (when (and (getf panel :panel) (getf panel :evidence))
+    (error "Declare one panel source per assay."))
   (let ((discovery (getf panel :discovery-seeds))
         (confirmation (getf panel :confirmation-seeds)))
     (validate-response-seeds discovery confirmation)
     (append discovery confirmation)))
 
-(defun retention-panel-score (panel horizon read-panel)
-  (let ((path (getf panel :panel)))
-    (score-relay-response (when path (funcall read-panel path))
-                          (getf panel :discovery-seeds) (getf panel :confirmation-seeds) horizon)))
+(defun retention-panel-source (panel)
+  (or (getf panel :evidence) (getf panel :panel)))
+
+(defun retention-panel-score (panel horizon read-panel read-evidence &optional epoch)
+  (let* ((path (getf panel :panel))
+         (evidence-path (getf panel :evidence))
+         (evidence (when evidence-path
+                     (unless read-evidence (error "An evidence reader is required."))
+                     (funcall read-evidence evidence-path)))
+         (provenance (getf evidence :provenance))
+         (discovery (getf panel :discovery-seeds))
+         (confirmation (getf panel :confirmation-seeds)))
+    (when evidence-path
+      (unless (and (eql 1 (getf evidence :schema))
+                   (eq :relay-panel (getf evidence :type))
+                   (typep (getf provenance :checksum) 'rhg.util:u64)
+                   (typep (getf provenance :attempt) 'rhg.util:u64)
+                   (getf provenance :candidate) (getf provenance :required-shell)
+                   (eql horizon (getf provenance :attempts))
+                   (equal (append discovery confirmation) (getf provenance :seeds))
+                   (or (null epoch) (and (getf provenance :upkeep-boundary)
+                                         (eql epoch (getf provenance :epoch)))))
+        (error "Relay evidence ~A disagrees with its assay registration." evidence-path)))
+    (let ((result (score-relay-response (if evidence-path (getf evidence :rows)
+                                            (when path (funcall read-panel path)))
+                                        discovery confirmation horizon)))
+      (if provenance (list* :provenance provenance result) result))))
 
 (defun fully-assayed-p (report)
   (= (getf report :complete) (getf report :planned)))
@@ -44,18 +70,18 @@
 
 (defun brief-relay-panel (panel report)
   (append panel
-          (loop for key in '(:repeatability :class :route-dependent-response :planned :complete :incomplete :missing)
+          (loop for key in '(:provenance :repeatability :class :route-dependent-response :planned :complete :incomplete :missing)
                 append (list key (getf report key)))))
 
-(defun score-relay-baseline (entry horizon read-panel)
+(defun score-relay-baseline (entry horizon read-panel read-evidence)
   (check-retention-fields entry '(:id :assay))
   (let ((panel (getf entry :assay)))
     (check-retention-panel panel)
-    (let ((report (retention-panel-score panel horizon read-panel)))
+    (let ((report (retention-panel-score panel horizon read-panel read-evidence)))
       (list :id (getf entry :id) :fully-assayed (fully-assayed-p report)
             :assay (brief-relay-panel panel report)))))
 
-(defun score-relay-candidate (entry horizon terminal-epoch terminal-status read-panel audit-loss)
+(defun score-relay-candidate (entry horizon terminal-epoch terminal-status read-panel read-evidence audit-loss)
   (check-retention-fields entry '(:id :first-epoch :detection :follow-up) '(:loss-epoch :loss-checkpoint))
   (let* ((epoch (getf entry :first-epoch))
          (due (progn (check-type epoch rhg.util:u64) (+ epoch +behavior-retention-epochs+)))
@@ -73,12 +99,13 @@
     (when (intersection (check-retention-panel detection) (check-retention-panel follow-up))
       (error "Follow-up must use fresh seeds for ~S." (getf entry :id)))
     (when (and (eq terminal-status :unstarted)
-               (or loss checkpoint (getf detection :panel) (getf follow-up :panel)))
+               (or loss checkpoint (retention-panel-source detection) (retention-panel-source follow-up)))
       (error "An unstarted world cannot contain candidate observations."))
-    (when (or (and (getf detection :panel) (> epoch terminal-epoch))
-              (and (getf follow-up :panel) (> due terminal-epoch)))
+    (when (or (and (retention-panel-source detection) (> epoch terminal-epoch))
+              (and (retention-panel-source follow-up) (> due terminal-epoch)))
       (error "Panel evidence for ~S is later than the world endpoint." (getf entry :id)))
-    (let* ((initial (retention-panel-score detection horizon read-panel))
+    (let* ((initial (retention-panel-score detection horizon read-panel read-evidence epoch))
+           (opening (getf initial :provenance))
            (status (relay-detection-status initial))
            (class (when (eq status :confirmed) (getf initial :class)))
            (audit (when checkpoint
@@ -86,13 +113,17 @@
                       (error "A loss checkpoint requires a confirmed detection and a replay auditor."))
                     (funcall audit-loss checkpoint epoch (min due terminal-epoch)))))
       (when audit
+        (when (and opening (not (and (eql (getf opening :checksum) (getf audit :opening-checksum))
+                                     (equal (getf opening :required-shell) (getf audit :required-shell-path)))))
+          (error "Loss replay disagrees with the detection checkpoint or shell path."))
         (setf loss (getf (getf audit :loss) :epoch)))
       (when loss
         (unless (and (typep loss 'rhg.util:u64) (< epoch loss) (<= loss due terminal-epoch))
           (error "Loss for ~S must be observed after detection and by the due epoch." (getf entry :id)))
-        (when (getf follow-up :panel)
+        (when (retention-panel-source follow-up)
           (error "A lost candidate ~S cannot also supply a follow-up panel." (getf entry :id))))
-      (let* ((later (retention-panel-score follow-up horizon read-panel))
+      (let* ((later (retention-panel-score follow-up horizon read-panel read-evidence due))
+             (closing (getf later :provenance))
              (retention (cond (loss :lost)
                               ((null class) :unassessed)
                               ((relay-response-conflict-p class later) :not-reproduced)
@@ -100,6 +131,12 @@
                               ((and (eq terminal-status :complete) (<= epoch terminal-epoch) (< terminal-epoch due))
                                :right-censored)
                               (t :unknown))))
+        (when (and opening closing
+                   (not (every (lambda (key) (equal (getf opening key) (getf closing key)))
+                               '(:candidate :required-shell :ports))))
+          (error "Follow-up evidence uses a different relay path or port assignment."))
+        (when (and audit closing (not (eql (getf audit :terminal-checksum) (getf closing :checksum))))
+          (error "Follow-up evidence disagrees with the replayed checkpoint."))
         (list :id (getf entry :id) :first-epoch epoch :due-epoch due :loss-epoch loss :loss-audit audit
               :detection-status status :class class :retention retention
               :detection (brief-relay-panel detection initial) :follow-up (brief-relay-panel follow-up later))))))
@@ -130,7 +167,7 @@
     (unless (and (every #'keywordp ids) (= (length ids) (length (remove-duplicates ids))))
       (error "The ~A roster requires distinct keyword IDs." name))))
 
-(defun score-relay-retention (manifest read-panel &key audit-loss)
+(defun score-relay-retention (manifest read-panel &key read-evidence audit-loss)
   "Score registered evidence using READ-PANEL and an optional checkpoint replay function."
   (check-retention-fields manifest '(:schema :probe-attempts :terminal-epoch :terminal-status
                                      :baseline :candidates))
@@ -146,7 +183,7 @@
     (unless baseline-entries (error "The authored baseline roster must be declared."))
     (check-relay-roster baseline-entries "baseline")
     (check-relay-roster candidate-entries "candidate")
-    (let* ((baseline (mapcar (lambda (entry) (score-relay-baseline entry horizon read-panel)) baseline-entries))
+    (let* ((baseline (mapcar (lambda (entry) (score-relay-baseline entry horizon read-panel read-evidence)) baseline-entries))
            (baseline-complete (every (lambda (entry) (getf entry :fully-assayed)) baseline))
            (baseline-classes (remove-duplicates
                               (loop for entry in baseline
@@ -154,7 +191,8 @@
                                     when (and (getf entry :fully-assayed) (member 1 class)) collect class)
                               :test #'equal :from-end t))
            (candidates (mapcar (lambda (entry)
-                                 (score-relay-candidate entry horizon terminal-epoch terminal-status read-panel audit-loss))
+                                 (score-relay-candidate entry horizon terminal-epoch terminal-status
+                                                        read-panel read-evidence audit-loss))
                                candidate-entries))
            (classes (remove-duplicates (remove nil (mapcar (lambda (entry) (getf entry :class)) candidates))
                                        :test #'equal :from-end t))

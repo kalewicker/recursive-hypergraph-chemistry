@@ -123,10 +123,40 @@
             (assert (eq :right-censored (getf short-entry :retention)))
             (assert (null (getf (getf short-entry :loss-audit) :loss)))))))))
 
+(defun test-behavior-collected-provenance ()
+  (let* ((entry (retention-test-candidate :relay 2 nil nil))
+         (detection (getf entry :detection))
+         (follow-up (getf (getf entry :follow-up) :assay))
+         (manifest (retention-test-manifest (list entry)))
+         (closing-generation 3))
+    (setf (getf entry :detection) (list* :evidence "opening" detection)
+          (getf (getf entry :follow-up) :assay) (list* :evidence "closing" follow-up))
+    (flet ((read-evidence (path)
+             (let ((opening (equal path "opening")))
+               (list :type :relay-panel :schema 1
+                     :provenance (list :checksum (if opening 10 20)
+                                       :attempt (* 16384 (if opening 2 22))
+                                       :epoch (if opening 2 22) :upkeep-boundary t
+                                       :candidate (list (list 6 (if opening 3 closing-generation)))
+                                       :required-shell (list (list 6 (if opening 3 closing-generation)) '(2 1))
+                                       :ports '(0 1 1 2)
+                                       :seeds (if opening '(11 12 13 14) '(21 22 23 24)) :attempts 64)
+                     :rows (retention-test-rows (if opening "both" "both-later"))))))
+      (assert (= 1 (getf (rhg.observer:score-relay-retention manifest #'retention-test-rows
+                                                          :read-evidence #'read-evidence)
+                         :retained-novel-count)))
+      (setf closing-generation 4)
+      (assert (handler-case
+                  (progn
+                    (rhg.observer:score-relay-retention manifest #'retention-test-rows :read-evidence #'read-evidence)
+                    nil)
+                (error (condition)
+                  (search "different relay path" (princ-to-string condition))))))))
+
 (defun run-behavior-retention-tests ()
   (dolist (test '(test-behavior-retention-class-count test-behavior-retention-terminal-outcomes
                  test-behavior-retention-uncertainty test-behavior-retention-invalid-evidence
-                 test-behavior-checkpoint-loss-audit))
+                 test-behavior-checkpoint-loss-audit test-behavior-collected-provenance))
     (funcall test)
     (format t "~A passed.~%" test))
-  (format t "M7 behavioral retention: 5 checks passed.~%"))
+  (format t "M7 behavioral retention: 6 checks passed.~%"))

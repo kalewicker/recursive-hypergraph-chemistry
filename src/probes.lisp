@@ -250,7 +250,7 @@
                (= (length seeds) (length (remove-duplicates seeds))))
     (error "Probe seeds must be a nonempty roster of distinct u64 values.")))
 
-(defun run-relay-panel (checkpoint spec seeds attempt-budget emit &key (arms *relay-arms*))
+(defun run-relay-panel (checkpoint spec seeds attempt-budget emit &key (arms *relay-arms*) emit-provenance)
   "Run a fixed paired panel from a saved state, with admission by total scheduled attempts."
   (check-type attempt-budget rhg.util:u64)
   (validate-probe-seeds seeds)
@@ -271,6 +271,19 @@
           (unless relative (error "An ablation requires a nominated rule below the candidate."))
           (unless (or (matched-ribbons source path) (not (member :matched-ablated arms)))
             (error "The nominated probe rule has no eligible same-scope peer of the same size."))))
+      (when emit-provenance
+        (let* ((attempt (rhg.engine:world-attempt-clock source))
+               (stride (* rhg.engine:+fast-epoch-attempts+ rhg.engine::+fast-epochs-per-upkeep+)))
+          (funcall emit-provenance
+                   (list :checksum (rhg.engine::snapshot-checksum image)
+                         :attempt attempt :epoch (rhg.engine:world-upkeep-epoch source)
+                         :upkeep-boundary (and (rhg.engine:world-upkeep-enabled-p source)
+                                               (zerop (mod attempt stride)))
+                         :candidate (copy-tree (relay-spec-candidate spec))
+                         :required-shell (copy-tree (append (relay-spec-candidate spec) (relay-spec-cut-path spec)))
+                         :ports (list (relay-spec-input-port spec) (relay-spec-output-port spec)
+                                      (relay-spec-partition-port spec) (relay-spec-sham-port spec))
+                         :seeds (copy-list seeds) :attempts (relay-spec-attempts spec)))))
       (dolist (mode *relay-modes*)
         (dolist (seed seeds)
           (dolist (arm arms)

@@ -24,6 +24,14 @@ sbcl --noinform --script scripts/f18-relay.lisp classify-retention evidence.sexp
 
 Use unique keyword IDs within each roster. Panel paths are relative to the manifest. Use `:panel nil` for an unobserved panel and keep its assigned seeds. Detection and follow-up seed sets must be disjoint. Every panel shares the declared probe horizon and the response scorer's full mode, arm, and stimulus roster. Raw CSVs contain no production checkpoint clock. The manifest supplies the acquisition epoch and seed assignments, so preserve the corresponding checkpoint and probe provenance alongside it. [Panel format and class definition](relay-response.md)
 
+Use `:evidence "detection.sexp"` in an assay to consume a panel collected together with its provenance. The collector accepts an F18 checkpoint and a comma-separated seed roster ordered by discovery block then confirmation block.
+
+```sh
+sbcl --noinform --script scripts/f18-relay.lisp collect-evidence fixture.sexp detection.sexp 105,106,107,108
+```
+
+The record carries the logical checkpoint checksum, attempt, upkeep epoch, both shell paths with generations, port assignments, and the ordered seed roster. The classifier checks the detection and follow-up clocks and compares both relay paths and port assignments when both assays use evidence records. A loss replay can also verify the opening and follow-up checkpoint checksums. Legacy CSVs continue to use manifest-supplied provenance.
+
 ## Counting classes
 
 Detection requires a fully assayed, repeatable and nonquiescent response. An authored class with the same vector excludes novelty. If any authored panel is incomplete, novelty of an unmatched class remains unknown. The route contrast is reported separately so the endpoint can include other repeatable response classes.

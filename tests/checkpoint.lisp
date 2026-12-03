@@ -4,10 +4,17 @@
   (handler-case (progn (rhg.engine:restore-world path) nil)
     (rhg.engine::invalid-checkpoint () t)))
 
+(defmacro with-checkpoint-test-path ((path) &body body)
+  `(let* ((directory (uiop:ensure-directory-pathname
+                      (sb-posix:mkdtemp (namestring (merge-pathnames "rhg-checkpoint-XXXXXX"
+                                                                    (uiop:temporary-directory))))))
+          (,path (merge-pathnames "world.sexp" directory)))
+     (unwind-protect (progn ,@body)
+       (uiop:delete-directory-tree directory :validate t))))
+
 (defun test-checkpoint-rotation ()
   (let ((world (rhg.engine:make-flat-world)))
-    (uiop:with-temporary-file (:pathname path)
-      :close-stream
+    (with-checkpoint-test-path (path)
       (let ((previous (rhg.engine::previous-checkpoint-path path)))
         (unwind-protect
              (progn
@@ -32,8 +39,7 @@
 
 (defun test-checkpoint-strict-input ()
   (let ((world (rhg.engine:make-flat-world)))
-    (uiop:with-temporary-file (:pathname path)
-      :close-stream
+    (with-checkpoint-test-path (path)
       (dolist (mutate (list (lambda (form) (setf (fourth form) (expt 10 50)))
                             (lambda (form) (setf (ninth form) '((:no-match . 1))))
                             (lambda (form) (setf (nth 13 form) '(0)))
