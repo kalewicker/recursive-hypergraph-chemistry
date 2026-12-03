@@ -509,6 +509,29 @@
                  (rhg.engine::require-lineage-boundary source)
                  (assert (equal opening (rhg.engine::snapshot-world source))))))))
 
+(defun test-flat-rule-authored-comparison-conserves-matter ()
+  (let* ((world (rhg.engine:make-flat-world :width 1 :height 1 :reserves '((0 48 80 0))))
+         (actor (rhg.engine:install-ribbon world 0
+                  (rhg.engine::token-vector 1 66 3 66 6 37 44 38 44 16 37) :endowment 4))
+         (original (rhg.engine::vertex-carrier (rhg.engine::vertex-at world actor)))
+         (identity (rhg.engine::ref-identity actor))
+         (authored-bytes (coerce rhg.engine::*s1-flip* 'list))
+         (opening (rhg.engine::snapshot-world world))
+         (replacement (rhg.probes::make-flat-comparison-carrier original authored-bytes)))
+    (assert (= (+ 4 (rhg.engine::patch-matter (rhg.engine::carrier-pool original)))
+               (rhg.engine::patch-matter (rhg.engine::carrier-pool replacement))))
+    (assert (= 4 (rhg.engine::patch-active (rhg.engine::carrier-pool replacement))))
+    (assert (equal (map 'list #'rhg.engine::binding-direction
+                        (remove nil (rhg.engine::carrier-bindings original)))
+                   (map 'list #'rhg.engine::binding-direction
+                        (remove nil (rhg.engine::carrier-bindings replacement)))))
+    (rhg.probes::call-with-flat-comparison-carrier
+     world identity replacement
+     (lambda ()
+       (assert (equal authored-bytes (coerce (rhg.engine:ribbon-bytes world actor) 'list)))
+       (assert (rhg.engine:validate-world world))))
+    (assert (equal opening (rhg.engine::snapshot-world world)))))
+
 (defun run-probe-tests ()
   (dolist (test '(test-probe-forks-and-matched-interventions test-f18-relay-calibration
                   test-probe-panel-admission test-probe-shuffle-and-ablation-invariants
@@ -520,7 +543,8 @@
                   test-flat-rule-preview-equivalence-and-exhaustion
                   test-flat-rule-funding-is-matched-and-private
                   test-flat-rule-anchor-roster-preserves-generations
-                  test-flat-rule-endpoint-intervention))
+                  test-flat-rule-endpoint-intervention
+                  test-flat-rule-authored-comparison-conserves-matter))
     (funcall test)
     (format t "~A passed.~%" test))
-  (format t "M7 probe calibration: 18 checks passed.~%"))
+  (format t "M7 probe calibration: 19 checks passed.~%"))

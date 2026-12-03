@@ -22,6 +22,7 @@
 (defparameter *endpoint-partner* '(39 1))
 (defconstant +reversion-seed+ 712)
 (defconstant +reversion-edit-attempt+ 814)
+(defconstant +authored-comparison-seed+ 713)
 
 (defun shared-probe-budget ()
   (rhg.probes:make-probe-budget (* 4 +paired-cap+)))
@@ -162,33 +163,35 @@
               :derived-bytes (coerce after 'list) :reversion (list cursor (aref after cursor)
                                                                (aref before cursor)))))))
 
-(defun collect-reversion-panel (world identity budget reversion)
-  (let* ((rows nil)
+(defun collect-encoding-panel (world identity budget history authored)
+  (let* ((seed (if authored +authored-comparison-seed+ +reversion-seed+))
+         (rows nil)
          (result (rhg.probes:run-flat-rule-panel
-                  world identity (list +reversion-seed+) budget 166000 1000
+                  world identity (list seed) budget 166000 1000
                   (lambda (row) (push row rows)) :preview t :active-floor +funded-floor+
-                  :anchor-roster (list (cons +reversion-seed+ *endpoint-anchor*))
-                  :partner-identity *endpoint-partner* :ribbon-reversion reversion)))
+                  :anchor-roster (list (cons seed *endpoint-anchor*))
+                  :partner-identity *endpoint-partner*
+                  :ribbon-reversion (unless authored (getf history :reversion))
+                  :authored-bytes (when authored (getf history :authored-bytes)))))
     (append result (list :remaining (rhg.probes:probe-work-remaining budget) :rows (nreverse rows)))))
 
-(defun reversion-native-follow-up (world identity)
+(defun encoding-native-follow-up (world identity &optional authored)
   (unless (and (equal identity '(265 1)) (= 1 (rhg.engine:world-upkeep-epoch world)))
-    (error "The native candidate does not match the registered ancestral-reversion panel."))
+    (error "The native candidate does not match the registered encoding panel."))
   (let* ((history (trace-reversion-edit identity))
          (derived (getf history :derived-bytes))
-         (reversion (getf history :reversion))
          (ref (first (rhg.probes::resolve-path world (list identity))))
          (budget (shared-probe-budget)))
     (unless (equal derived (coerce (rhg.engine:ribbon-bytes world ref) 'list))
       (error "The detection encoding differs from the verified descendant."))
-    (let* ((detection (collect-reversion-panel world identity budget reversion))
+    (let* ((detection (collect-encoding-panel world identity budget history authored))
            (loss (follow-candidate-signature world identity 21)))
       (list :history history :due-epoch 21 :terminal-attempt (rhg.engine:world-attempt-clock world)
             :first-absence loss :detection detection
             :follow-up (cond (loss (list :status :candidate-absent :planned 4 :complete 0 :work 0))
                              ((not (equal derived (coerce (rhg.engine:ribbon-bytes world ref) 'list)))
                               (list :status :encoding-changed :planned 4 :complete 0 :work 0))
-                             (t (collect-reversion-panel world identity budget reversion)))
+                             (t (collect-encoding-panel world identity budget history authored)))
             :remaining (rhg.probes:probe-work-remaining budget)))))
 
 (defun profile-native-checkpoint (world identity)
@@ -239,7 +242,13 @@
                   (list :schema 1 :work-schema rhg.engine:+work-schema+ :cap +paired-cap+
                         :method :funded-ancestral-reversion :active-floor +funded-floor+
                         :seed +reversion-seed+ :anchor *endpoint-anchor* :partner *endpoint-partner*
-                        :native (first-native-candidate #'reversion-native-follow-up)))
-                 (t (error "Expected no arguments, profile, preview, funded, fixed-anchors, endpoint-bits, or ancestral.")))
+                        :native (first-native-candidate #'encoding-native-follow-up)))
+                 ((equal arguments '("authored"))
+                  (list :schema 1 :work-schema rhg.engine:+work-schema+ :cap +paired-cap+
+                        :method :funded-authored-comparison :active-floor +funded-floor+
+                        :seed +authored-comparison-seed+ :anchor *endpoint-anchor* :partner *endpoint-partner*
+                        :native (first-native-candidate
+                                 (lambda (world identity) (encoding-native-follow-up world identity t)))))
+                 (t (error "Expected no arguments, profile, preview, funded, fixed-anchors, endpoint-bits, ancestral, or authored.")))
            :pretty nil))
   (terpri))

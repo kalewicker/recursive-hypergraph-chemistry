@@ -165,7 +165,63 @@
                      (list :ribbon-cursor cursor :source-byte derived :trial-byte trial-byte)))
         (setf (aref rows index) original)))))
 
-(defun flat-endpoint-cell (fork identity seed arm anchor-identity partner-identity bits &optional reversion)
+(defun make-flat-comparison-carrier (carrier bytes)
+  "Rebuild an intact ribbon's chain while retaining its boundary and conserving matter."
+  (let* ((old-tokens (rhg.engine::ribbon-references carrier 0))
+         (old-scope (rhg.engine::carrier-scope carrier))
+         (old-bindings (rhg.engine::carrier-bindings carrier))
+         (removed (- (length old-tokens) (length bytes))))
+    (unless (and old-tokens (<= 0 removed)
+                 (notany #'identity (rhg.engine::scope-mailboxes old-scope))
+                 (loop for binding across old-bindings for slot from 0
+                       always (or (null binding)
+                                  (and (< slot 2)
+                                       (eq (first old-tokens)
+                                           (rhg.engine::endpoint-vertex (rhg.engine::binding-target binding)))
+                                       (= (* 2 slot) (rhg.engine::endpoint-port
+                                                      (rhg.engine::binding-target binding)))))))
+      (return-from make-flat-comparison-carrier nil))
+    (let* ((scope (rhg.engine::make-ribbon-scope (coerce bytes '(vector rhg.util:u8))))
+           (head (rhg.engine::vertex-handle (rhg.engine::row-at (rhg.engine::scope-vertices scope) 0)))
+           (bindings (rhg.engine::empty-bindings))
+           (body (rhg.engine::copy-carrier carrier))
+           (pool (rhg.engine::copy-patch (rhg.engine::carrier-pool carrier))))
+      (rhg.engine::charge-work :state (+ (length old-tokens)
+                                        (length (rhg.engine::scope-ports scope))
+                                        (length (rhg.engine::scope-mailboxes scope))
+                                        (* 3 (+ (length (rhg.engine::entity-table-rows (rhg.engine::scope-vertices scope)))
+                                                (length (rhg.engine::entity-table-rows (rhg.engine::scope-edges scope)))))
+                                        (length bindings)))
+      (loop for binding across old-bindings for slot from 0 when binding
+            do (let ((copy (rhg.engine::copy-binding binding)))
+                 (setf (rhg.engine::binding-target copy) (rhg.engine::make-endpoint head (* 2 slot))
+                       (aref bindings slot) copy)))
+      ;; Each removed nonhead token releases one atom and one chain link.
+      (incf (rhg.engine::patch-matter pool) (* 2 removed))
+      (setf (rhg.engine::carrier-scope body) scope
+            (rhg.engine::carrier-bindings body) bindings
+            (rhg.engine::carrier-pool body) pool
+            (rhg.engine::carrier-program body) :unread
+            (rhg.engine::carrier-program-key body) nil)
+      body)))
+
+(defun call-with-flat-comparison-carrier (world identity carrier run)
+  (let* ((rows (rhg.engine::entity-table-rows (rhg.engine::world-vertices world)))
+         (index (first identity))
+         (original (aref rows index)))
+    (rhg.engine::charge-work :edits)
+    (unwind-protect
+         (progn
+           (setf (aref rows index)
+                 (rhg.engine::make-vertex (rhg.engine::vertex-handle original)
+                                          (rhg.engine::vertex-patch original)
+                                          (rhg.engine::vertex-state original)
+                                          (rhg.engine::vertex-role original) carrier))
+           (funcall run))
+      (setf (aref rows index) original))))
+
+(defun flat-endpoint-cell (fork identity seed arm anchor-identity partner-identity bits
+                          &optional reversion comparison-carrier)
   (rhg.engine::charge-work :readouts 3)
   (let* ((anchor (flat-primitive-row fork anchor-identity))
          (partner (flat-primitive-row fork partner-identity))
@@ -192,11 +248,13 @@
                    (rhg.engine::make-vertex partner-ref (rhg.engine::vertex-patch partner) (second bits)
                                             (rhg.engine::vertex-role partner)))
              (flet ((preview ()
-                      (flat-rule-cell fork identity seed (if reversion :sham arm) #'preview-flat-attempt
+                      (flat-rule-cell fork identity seed (if (or reversion comparison-carrier) :sham arm)
+                                      #'preview-flat-attempt
                                       :anchor-identity anchor-identity :record-state-refs t)))
-               (if reversion
-                   (call-with-flat-ribbon-reversion fork identity arm reversion #'preview)
-                   (preview))))
+               (cond (reversion (call-with-flat-ribbon-reversion fork identity arm reversion #'preview))
+                     (comparison-carrier
+                      (call-with-flat-comparison-carrier fork identity comparison-carrier #'preview))
+                     (t (preview)))))
         (setf (aref rows anchor-index) anchor
               (aref rows partner-index) partner)))))
 
@@ -216,7 +274,7 @@
           :recycled recycled :trial-active (+ active recycled) :trial-spent (- spent recycled))))
 
 (defun run-flat-rule-panel (source identity seeds budget setup-limit cell-limit emit
-                            &key preview active-floor anchor-roster partner-identity ribbon-reversion)
+                            &key preview active-floor anchor-roster partner-identity ribbon-reversion authored-bytes)
   "Reserve paired flat-world probes. PREVIEW stages each reaction on one restored world."
   (validate-probe-seeds seeds)
   (check-type setup-limit (integer 1))
@@ -238,19 +296,27 @@
                    (typep derived '(unsigned-byte 7)) (typep ancestral '(unsigned-byte 7))
                    (/= derived ancestral))
         (error "A ribbon reversion requires an endpoint pair and distinct nonhead token values."))))
+  (when authored-bytes
+    (unless (and partner-identity (null ribbon-reversion)
+                 (typep authored-bytes 'list)
+                 (<= 1 (length authored-bytes) rhg.engine::+patch-cap+)
+                 (every (lambda (byte) (typep byte '(unsigned-byte 7))) authored-bytes))
+      (error "An authored comparison requires an endpoint pair and valid ribbon bytes.")))
   (unless (and (eq :strict (rhg.engine:world-decoder-mode source))
                (not (rhg.engine:world-hierarchy-p source))
                (not (rhg.engine:world-interfaces-p source))
                (not (rhg.engine:world-calls-p source)))
     (error "The flat-rule panel requires a strict flat world without interfaces or calls."))
-  (let* ((conditions (cond (ribbon-reversion '((0 0) (0 1)))
+  (let* ((conditions (cond ((or ribbon-reversion authored-bytes) '((0 0) (0 1)))
                            (partner-identity '((0 0) (0 1) (1 0) (1 1)))
                            (t '(nil))))
-         (arms (if ribbon-reversion '(:sham :ancestral) '(:sham :disabled)))
+         (arms (cond (ribbon-reversion '(:sham :ancestral))
+                     (authored-bytes '(:sham :authored))
+                     (t '(:sham :disabled))))
          (planned (* 2 (length seeds) (length conditions)))
          (reserved (+ setup-limit (* planned cell-limit)))
          (used 0) (complete 0)
-        (image nil) (opening nil) (fork nil) (funding nil)
+        (image nil) (opening nil) (fork nil) (funding nil) (comparison nil)
         (assigned (unless (eq anchor-roster :draw) anchor-roster)))
     (multiple-value-bind (admitted available) (reserve-panel-work budget reserved)
       (unless admitted
@@ -267,6 +333,7 @@
              (let ((setup
                      (metered setup-limit
                        (lambda ()
+                        (block setup
                          (let* ((actor (first (resolve-path source (list identity) :errorp nil)))
                                 (row (when actor (rhg.engine::vertex-at source actor)))
                                 (signature (when row (rhg.engine::current-rule-signature
@@ -292,8 +359,16 @@
                                    (when (eq anchor-roster :draw)
                                      (setf assigned (draw-flat-anchor-roster
                                                      fork (rhg.engine::vertex-patch row) seeds)))
+                                   (when authored-bytes
+                                     (let* ((carrier (rhg.engine::vertex-carrier row))
+                                            (derived (coerce (rhg.engine::walk-ribbon carrier) 'list))
+                                            (sham (make-flat-comparison-carrier carrier derived))
+                                            (authored (make-flat-comparison-carrier carrier authored-bytes)))
+                                       (unless (and sham authored)
+                                         (return-from setup (list :status :baseline-unavailable)))
+                                       (setf comparison (list (cons :sham sham) (cons :authored authored)))))
                                    (setf image snapshot)
-                                   (list :status :complete)))))))))
+                                   (list :status :complete))))))))))
                (dolist (seed seeds)
                  (let ((anchor (cdr (assoc seed assigned))))
                    (dolist (bits conditions)
@@ -303,7 +378,8 @@
                                    (metered cell-limit
                                      (lambda ()
                                        (cond (bits (flat-endpoint-cell fork identity seed arm anchor partner-identity
-                                                                       bits ribbon-reversion))
+                                                                       bits ribbon-reversion
+                                                                       (cdr (assoc arm comparison))))
                                              (anchor-roster
                                               (flat-rule-cell fork identity seed arm #'preview-flat-attempt
                                                               :anchor-identity anchor))

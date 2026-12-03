@@ -123,3 +123,19 @@ All eight trials completed for 320,101 work, leaving 28,552 of the paired cap. T
 The single edit controls which partner bit admits a flip on these funded inputs. The opening authored ribbon already encodes the positive partner-bit guard. An assay against the authored encoding would be needed to establish behavioral novelty.
 
 The report and earlier funded, fixed-anchor, and endpoint-bit reports reproduced byte for byte. Local evidence is in `runs/e02-flat-ancestral-001/report.sexp`, SHA-256 `84b4c1992817774702f1d2f6b2ec68117cb89f96ab6d3efe1003bd64695264b9`.
+
+## Authored encoding comparison
+
+Use the verified version-0 and version-17 byte sequences and the same generation-qualified ribbon and endpoint pair at epochs 1 and 21. Hold the anchor bit at 0 and test partner bits 0 and 1 with matcher seed 713. Rebuild the chain in both arms, using the current version-17 encoding for the sham and the version-0 encoding for the authored arm. Retain the exterior actor identity, root graph, and binding directions. The authored chain releases two syntax atoms and two links. Credit those four matter units to inactive stock inside the carrier, keeping total matter and the root payer balances matched. Both arms use the same 65-active-token floor.
+
+Assign all eight trials in advance under the existing 348,653-work cap. Reserve 166,000 setup work and 1,000 per trial at each checkpoint. The readout is the staged change to the registered anchor. Both encodings are expected to flip it with partner bit 1, subject to the descendant's additional matching requirements. This comparison scopes novelty to the tested inputs and graph contexts.
+
+```sh
+sbcl --noinform --script scripts/e02-flat-probe.lisp authored
+```
+
+All eight trials completed for 325,851 work, leaving 22,802 of the paired cap. At both checkpoints, the authored and descendant encodings staged the same anchor flip with partner bit 1 and returned `:no-match` with partner bit 0. A separate committing-clone check verified every readout and validated the resource ledger after each chain replacement.
+
+The edit at attempt 814 changed the response relative to the immediate predecessor. On this panel, version 17 reproduced the original authored response. The staged readouts provide no evidence of behavioral novelty on these inputs.
+
+The authored report and the earlier funded, fixed-anchor, endpoint-bit, and immediate-ancestor reports reproduced byte for byte. Local evidence is in `runs/e02-flat-authored-001/report.sexp`, SHA-256 `ca8dd2280283f215a1629f01e1ddd4553d5742b02e829cf4c0bbc670220688c1`.
