@@ -64,3 +64,24 @@ All four authored trials and all eight native trials completed. The native panel
 The other follow-up sham returned `:no-match`. The funded result shows that the ribbon can still produce the effect in the later graph. These fresh anchor draws did not establish a repeatable follow-up response. All eight native previews matched runs that committed on separate clones.
 
 The report reproduced byte for byte. Local evidence is in `runs/e02-flat-funded-001/report.sexp` with SHA-256 `d4988bec27d9e58c4a117263a9b0051e6fc93db50edef1f489952e3a32861562`.
+
+## Fixed anchor follow-up
+
+Select the same native candidate as above. Before evaluating any reaction, draw two distinct primitive anchors from its patch at detection using seeds 709 and 710 in that order. Use the assigned IDs and generations in both arms at both epochs. Hold the per-anchor matcher seed fixed across time. If an anchor is unavailable, record that outcome and keep its assignment. The same 65-active-token floor, 174,000-work reservation per epoch, and shared 348,653 cap apply.
+
+Record the anchor's state, role, and incident edges before each trial. This paired diagnostic holds anchor identity and matcher seed fixed through the follow-up. Anchor state, its neighborhood, and matching partners can evolve.
+
+```sh
+sbcl --noinform --script scripts/e02-flat-probe.lisp fixed-anchors
+```
+
+All eight trials completed for 319,760 work, leaving 28,893 of the shared cap. Both assigned anchors retained their generations and port-0 edges. All four disabled controls returned `:invalid-carrier` with zero bit changes.
+
+| Anchor | Detection sham | Follow-up sham | State of the port-0 partner |
+| --- | --- | --- | --- |
+| Slot 38, generation 1 | No match | One staged bit flip | Changed from 0 to 1 |
+| Slot 42, generation 1 | No match | No match | Stayed at 0 |
+
+The decoded rule requires the port-0 partner to be a role-zero primitive in state 1. The state change at slot 38's partner satisfies a guard that failed at detection. The same anchor also changed state, and this panel did not intervene on either endpoint. The result documents a context-dependent response on an unchanged anchor roster.
+
+Committing clones agreed with every trial, and the report reproduced byte for byte. Local evidence is in `runs/e02-flat-fixed-anchors-001/report.sexp` with SHA-256 `358fad256c910d38a932eae3e628428bca937f1af94f749ce219f903bc9c099a`.

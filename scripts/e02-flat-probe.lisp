@@ -16,6 +16,7 @@
 (defconstant +funded-cell-limit+ 1500)
 (defparameter *funded-detection-seeds* '(705 706))
 (defparameter *funded-follow-up-seeds* '(707 708))
+(defparameter *fixed-anchor-seeds* '(709 710))
 
 (defun shared-probe-budget ()
   (rhg.probes:make-probe-budget (* 4 +paired-cap+)))
@@ -53,11 +54,12 @@
     (values (rhg.engine:call-with-work-meter meter function)
             (rhg.engine:work-meter-total meter))))
 
-(defun collect-funded-panel (world identity seeds budget)
+(defun collect-funded-panel (world identity seeds budget &optional anchor-roster)
   (let* ((rows nil)
          (result (rhg.probes:run-flat-rule-panel
                   world identity seeds budget +funded-setup-limit+ +funded-cell-limit+
-                  (lambda (row) (push row rows)) :preview t :active-floor +funded-floor+)))
+                  (lambda (row) (push row rows)) :preview t :active-floor +funded-floor+
+                  :anchor-roster anchor-roster)))
     (append result (list :remaining (rhg.probes:probe-work-remaining budget) :rows (nreverse rows)))))
 
 (defun funded-authored-panel ()
@@ -74,13 +76,16 @@
          (row (when ref (rhg.engine::vertex-at world ref))))
     (when row (rhg.engine::current-rule-signature world (rhg.engine::vertex-carrier row)))))
 
-(defun funded-native-follow-up (world identity)
+(defun funded-native-follow-up (world identity &optional fixed-anchors)
   (let* ((budget (shared-probe-budget))
          (signature (root-rule-signature world identity))
          (first-epoch (rhg.engine:world-upkeep-epoch world))
          (due-epoch (+ first-epoch 20))
          (stride (* rhg.engine:+fast-epoch-attempts+ rhg.engine::+fast-epochs-per-upkeep+))
-         (detection (collect-funded-panel world identity *funded-detection-seeds* budget))
+         (detection-seeds (if fixed-anchors *fixed-anchor-seeds* *funded-detection-seeds*))
+         (follow-up-seeds (if fixed-anchors *fixed-anchor-seeds* *funded-follow-up-seeds*))
+         (detection (collect-funded-panel world identity detection-seeds budget (when fixed-anchors :draw)))
+         (roster (getf detection :anchor-roster))
          (loss nil))
     (assert signature)
     (loop for epoch from (1+ first-epoch) to due-epoch
@@ -90,9 +95,10 @@
     (rhg.engine:validate-world world)
     (list :due-epoch due-epoch :terminal-attempt (rhg.engine:world-attempt-clock world)
           :first-absence loss :detection detection
-          :follow-up (if loss
-                         (list :status :candidate-absent :planned 4 :complete 0 :work 0)
-                         (collect-funded-panel world identity *funded-follow-up-seeds* budget))
+          :follow-up (cond (loss (list :status :candidate-absent :planned 4 :complete 0 :work 0))
+                           ((and fixed-anchors (null roster))
+                            (list :status :anchor-roster-unset :planned 4 :complete 0 :work 0))
+                           (t (collect-funded-panel world identity follow-up-seeds budget roster)))
           :remaining (rhg.probes:probe-work-remaining budget))))
 
 (defun profile-native-checkpoint (world identity)
@@ -128,6 +134,12 @@
                         :detection-seeds *funded-detection-seeds* :follow-up-seeds *funded-follow-up-seeds*
                         :authored (funded-authored-panel)
                         :native (first-native-candidate #'funded-native-follow-up)))
-                 (t (error "Expected no arguments, profile, preview, or funded.")))
+                 ((equal arguments '("fixed-anchors"))
+                  (list :schema 1 :work-schema rhg.engine:+work-schema+ :cap +paired-cap+
+                        :method :funded-fixed-anchors :active-floor +funded-floor+
+                        :seeds *fixed-anchor-seeds*
+                        :native (first-native-candidate
+                                 (lambda (world identity) (funded-native-follow-up world identity t)))))
+                 (t (error "Expected no arguments, profile, preview, funded, or fixed-anchors.")))
            :pretty nil))
   (terpri))

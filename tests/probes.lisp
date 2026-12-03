@@ -415,6 +415,41 @@
           (assert (every (lambda (row) (eq :unstarted (getf row :status))) rows))))
       (assert (equal opening (rhg.engine::snapshot-world world))))))
 
+(defun test-flat-rule-anchor-roster-preserves-generations ()
+  (let* ((source (rhg.engine:make-flat-world :width 1 :height 1 :reserves '((0 40 80 0))))
+         (actor (rhg.engine:install-ribbon source 0 (rhg.engine::token-vector #x41 #x51 #x25)))
+         (identity (rhg.engine::ref-identity actor))
+         (left (rhg.probes::fixture-edit source nil (lambda (tx) (rhg.engine:tx-new-atom tx 0))))
+         (right (rhg.probes::fixture-edit source nil (lambda (tx) (rhg.engine:tx-new-atom tx 1))))
+         (seeds '(709 710))
+         (rows nil))
+    (rhg.probes::fixture-edit source nil (lambda (tx) (rhg.engine:tx-add-edge tx (list left 0) (list right 0))))
+    (flet ((run (roster)
+             (setf rows nil)
+             (rhg.probes:run-flat-rule-panel
+              source identity seeds (rhg.probes:make-probe-budget 200000) 10000 1000
+              (lambda (row) (push row rows)) :preview t :anchor-roster roster)))
+      (let* ((first (run :draw))
+             (roster (getf first :anchor-roster))
+             (left-seed (car (rassoc (rhg.engine::ref-identity left) roster :test #'equal))))
+        (assert (= 4 (getf first :complete)))
+        (assert (equal seeds (mapcar #'car roster)))
+        (assert (not (equal (cdar roster) (cdadr roster))))
+        (assert (every (lambda (row) (= 1 (length (getf row :incidence)))) rows))
+        (rhg.probes::fixture-edit source nil (lambda (tx) (rhg.engine:tx-delete-edge tx left 0)))
+        (rhg.probes::fixture-edit source nil (lambda (tx) (rhg.engine:tx-delete-atom tx left)))
+        (let ((reused (rhg.probes::fixture-edit source nil (lambda (tx) (rhg.engine:tx-new-atom tx 1)))))
+          (assert (= (rhg.engine:handle-id reused) (rhg.engine:handle-id left)))
+          (assert (/= (rhg.engine:handle-generation reused) (rhg.engine:handle-generation left))))
+        (let ((second (run roster)))
+          (assert (= 4 (getf second :planned)))
+          (assert (= 2 (getf second :complete)))
+          (assert (equal roster (getf second :anchor-roster)))
+          (dolist (row rows)
+            (assert (equal (cdr (assoc (getf row :seed) roster)) (getf row :anchor)))
+            (assert (eq (if (= (getf row :seed) left-seed) :anchor-unavailable :complete)
+                        (getf row :status)))))))))
+
 (defun run-probe-tests ()
   (dolist (test '(test-probe-forks-and-matched-interventions test-f18-relay-calibration
                   test-probe-panel-admission test-probe-shuffle-and-ablation-invariants
@@ -424,7 +459,8 @@
                   test-patch-activity-transfer-rollback test-neighborhood-edge-generation
                   test-native-relay-readouts test-flat-rule-probe-controls-and-budget
                   test-flat-rule-preview-equivalence-and-exhaustion
-                  test-flat-rule-funding-is-matched-and-private))
+                  test-flat-rule-funding-is-matched-and-private
+                  test-flat-rule-anchor-roster-preserves-generations))
     (funcall test)
     (format t "~A passed.~%" test))
-  (format t "M7 probe calibration: 16 checks passed.~%"))
+  (format t "M7 probe calibration: 17 checks passed.~%"))

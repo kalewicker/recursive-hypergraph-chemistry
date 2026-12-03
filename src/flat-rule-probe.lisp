@@ -50,7 +50,43 @@
         (setf (rhg.engine::patch-active pool) active
               (rhg.engine::patch-spent pool) spent)))))
 
-(defun flat-rule-cell (fork identity seed arm attempt)
+(defun flat-primitive-anchors (world payer contacts)
+  (rhg.engine::charge-work :readouts (length contacts))
+  (loop for ref in contacts for row = (rhg.engine::vertex-at world ref)
+        when (and (= (rhg.engine::vertex-patch row) payer)
+                  (null (rhg.engine::vertex-carrier row)))
+          collect ref))
+
+(defun draw-flat-anchor (eligible seed)
+  (when eligible
+    (let ((draw (rhg.util:make-prng (rhg.util:derive-seed seed #x414E43484F52))))
+      (nth (rhg.util:rng-below draw (length eligible)) eligible))))
+
+(defun draw-flat-anchor-roster (world payer seeds)
+  (let* ((contacts (aref (rhg.engine::schedule-candidates (rhg.engine::ensure-schedule world)) payer))
+         (eligible (flat-primitive-anchors world payer contacts)))
+    (loop for seed in seeds
+          for ref = (draw-flat-anchor eligible seed)
+          collect (cons seed (rhg.engine::ref-identity ref))
+          do (setf eligible (remove ref eligible)))))
+
+(defun flat-anchor-incidence (world anchor)
+  (loop for port below rhg.engine::+primitive-ports+
+        for ref = (rhg.engine:port-edge world anchor port)
+        do (rhg.engine::charge-work :readouts)
+        when ref
+          collect (let* ((row (rhg.engine::row-at (rhg.engine::world-edges world) (rhg.engine:handle-id ref)))
+                         (endpoints (rhg.engine::hedge-endpoints row)))
+                    (rhg.engine::charge-work :readouts (length endpoints))
+                    (list :port port :edge (rhg.engine::ref-identity ref)
+                          :endpoints
+                          (loop for end in endpoints
+                                for vertex = (rhg.engine::endpoint-vertex end)
+                                for member = (rhg.engine::vertex-at world vertex)
+                                collect (list (rhg.engine::ref-identity vertex) (rhg.engine::endpoint-port end)
+                                              (rhg.engine::vertex-state member) (rhg.engine::vertex-role member)))))))
+
+(defun flat-rule-cell (fork identity seed arm attempt &key (anchor-identity nil assigned-p))
   (let* ((actor (first (resolve-path fork (list identity))))
          (row (rhg.engine::vertex-at fork actor))
          (payer (rhg.engine::vertex-patch row))
@@ -59,17 +95,17 @@
          (rows (rhg.engine::entity-table-rows
                 (rhg.engine::scope-vertices (rhg.engine::carrier-scope carrier))))
          (contacts (aref (rhg.engine::schedule-candidates (rhg.engine::ensure-schedule fork)) payer))
-         (eligible
-           (loop for ref in contacts for local = (rhg.engine::vertex-at fork ref)
-                 when (and (= (rhg.engine::vertex-patch local) payer)
-                           (null (rhg.engine::vertex-carrier local)))
-                   collect ref)))
-    (rhg.engine::charge-work :readouts (length contacts))
-    (unless eligible
-      (return-from flat-rule-cell (list :status :no-primitive-anchor)))
-    (let* ((draw (rhg.util:make-prng (rhg.util:derive-seed seed #x414E43484F52)))
-           (anchor (nth (rhg.util:rng-below draw (length eligible)) eligible))
-           (before (rhg.engine::vertex-at fork anchor))
+         (eligible (flat-primitive-anchors fork payer contacts))
+         (anchor (if assigned-p
+                     (find anchor-identity eligible :test #'equal :key #'rhg.engine::ref-identity)
+                     (draw-flat-anchor eligible seed))))
+    (unless anchor
+      (return-from flat-rule-cell
+        (if assigned-p
+            (list :status (if anchor-identity :anchor-unavailable :no-primitive-anchor) :anchor anchor-identity)
+            (list :status :no-primitive-anchor))))
+    (let* ((before (rhg.engine::vertex-at fork anchor))
+           (context (when assigned-p (list :payer payer :incidence (flat-anchor-incidence fork anchor))))
            (index (rhg.engine:handle-id head))
            (token (aref rows index))
            (prng (rhg.engine::world-prng fork))
@@ -83,10 +119,11 @@
              (multiple-value-bind (outcome event) (funcall attempt fork payer actor anchor contacts)
                (rhg.engine::charge-work :readouts (+ 1 (length (getf event :vertex-effects))
                                                        (length (getf event :edge-effects))))
-               (list :status :complete :anchor (rhg.engine::ref-identity anchor)
-                     :input (list (rhg.engine::vertex-state before) (rhg.engine::vertex-role before))
-                     :outcome outcome :effects (flat-rule-effects event)
-                     :syntax-edits (length (getf event :structural-ancestry)))))
+               (append (list :status :complete :anchor (rhg.engine::ref-identity anchor)
+                             :input (list (rhg.engine::vertex-state before) (rhg.engine::vertex-role before))
+                             :outcome outcome :effects (flat-rule-effects event)
+                             :syntax-edits (length (getf event :structural-ancestry)))
+                       context)))
         (setf (aref rows index) token
               (rhg.util:prng-state prng) prng-before)))))
 
@@ -105,14 +142,18 @@
           :payer payer :active-floor active-floor :opening-active active :opening-spent spent
           :recycled recycled :trial-active (+ active recycled) :trial-spent (- spent recycled))))
 
-(defun run-flat-rule-panel (source identity seeds budget setup-limit cell-limit emit &key preview active-floor)
+(defun run-flat-rule-panel (source identity seeds budget setup-limit cell-limit emit
+                            &key preview active-floor anchor-roster)
   "Reserve paired flat-world probes. PREVIEW stages each reaction on one restored world."
   (validate-probe-seeds seeds)
   (check-type setup-limit (integer 1))
   (check-type cell-limit (integer 1))
   (check-type active-floor (or null (integer 1)))
-  (when (and active-floor (not preview))
-    (error "A funded panel requires staged previews."))
+  (when (and (or active-floor anchor-roster) (not preview))
+    (error "Funding and assigned anchors require staged previews."))
+  (when (and anchor-roster (not (eq anchor-roster :draw))
+             (not (equal (mapcar #'car anchor-roster) seeds)))
+    (error "The anchor roster must have one assignment for each seed, in order."))
   (unless (and (eq :strict (rhg.engine:world-decoder-mode source))
                (not (rhg.engine:world-hierarchy-p source))
                (not (rhg.engine:world-interfaces-p source))
@@ -121,7 +162,8 @@
   (let* ((planned (* 2 (length seeds)))
          (reserved (+ setup-limit (* planned cell-limit)))
          (used 0) (complete 0)
-        (image nil) (opening nil) (fork nil) (funding nil))
+        (image nil) (opening nil) (fork nil) (funding nil)
+        (assigned (unless (eq anchor-roster :draw) anchor-roster)))
     (multiple-value-bind (admitted available) (reserve-panel-work budget reserved)
       (unless admitted
         (return-from run-flat-rule-panel
@@ -159,6 +201,9 @@
                                  (progn
                                    ;; Charge shared schedule construction to setup.
                                    (when funding (rhg.engine::ensure-schedule fork))
+                                   (when (eq anchor-roster :draw)
+                                     (setf assigned (draw-flat-anchor-roster
+                                                     fork (rhg.engine::vertex-patch row) seeds)))
                                    (setf image snapshot)
                                    (list :status :complete)))))))))
                (dolist (seed seeds)
@@ -167,15 +212,21 @@
                                   (metered cell-limit
                                     (lambda ()
                                       (if preview
-                                          (flat-rule-cell fork identity seed arm #'preview-flat-attempt)
+                                          (if anchor-roster
+                                              (flat-rule-cell fork identity seed arm #'preview-flat-attempt
+                                                              :anchor-identity (cdr (assoc seed assigned)))
+                                              (flat-rule-cell fork identity seed arm #'preview-flat-attempt))
                                           (flat-rule-cell (rhg.engine::restore-snapshot
                                                            (rhg.engine::copy-checkpoint-state image))
                                                           identity seed arm #'commit-flat-attempt))))
                                   (list :status :unstarted))))
                      (when (eq :complete (getf row :status)) (incf complete))
-                     (funcall emit (append (list :seed seed :arm arm) opening row)))))
+                     (funcall emit (append (list :seed seed :arm arm) opening row
+                                           (when (and assigned (not (member :anchor row)))
+                                             (list :anchor (cdr (assoc seed assigned)))))))))
                (append (list :status (if (= planned complete) :complete :indeterminate)
                              :setup (getf setup :status) :planned planned :complete complete
                              :work used :reservation reserved :available available)
-                       (when funding (list :funding funding)))))
+                       (when funding (list :funding funding))
+                       (when anchor-roster (list :anchor-roster assigned)))))
         (settle-panel-work budget reserved used)))))
