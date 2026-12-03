@@ -55,7 +55,7 @@
                (:file "src/relay-fixture")
                (:file "src/relay-structure")
                (:file "src/probe-budget")
-               (:file "src/relay-native") (:file "src/relay-retention")))
+               (:file "src/relay-native") (:file "src/relay-retention") (:file "src/flat-rule-probe")))
 
 (asdf:defsystem "rhg/tests"
   :depends-on ("rhg/cli" "rhg/probes")

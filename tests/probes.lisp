@@ -321,6 +321,36 @@
         (assert (= 3 (getf row :retained-vertices)))))
     (assert (equal image (rhg.engine::snapshot-world source)))))
 
+(defun test-flat-rule-probe-controls-and-budget ()
+  (let* ((source (rhg.engine:make-flat-world :width 1 :height 1 :reserves '((0 32 40 0))))
+         (actor (rhg.engine:install-ribbon source 0 (rhg.engine::token-vector #x41 #x51 #x25)))
+         (identity (rhg.engine::ref-identity actor)))
+    (rhg.probes::fixture-edit source nil (lambda (tx) (rhg.engine:tx-new-atom tx 0)))
+    (let ((before (rhg.engine::snapshot-world source))
+          (budget (rhg.probes:make-probe-budget 100000))
+          (rows nil))
+      (flet ((emit (row) (push row rows)))
+        (let ((denied (rhg.probes:run-flat-rule-panel source identity '(701) budget 5000 11000 #'emit)))
+          (assert (eq :unaffordable (getf denied :status)))
+          (assert (= 25000 (rhg.probes:probe-work-remaining budget)))
+          (assert (null rows)))
+        (let ((exhausted (rhg.probes:run-flat-rule-panel source identity '(701) budget 1 11000 #'emit)))
+          (assert (eq :exhausted (getf exhausted :setup)))
+          (assert (equal '(:unstarted :unstarted) (mapcar (lambda (row) (getf row :status)) rows))))
+        (setf rows nil
+              budget (rhg.probes:make-probe-budget 200000))
+        (let ((result (rhg.probes:run-flat-rule-panel source identity '(701) budget 5000 11000 #'emit)))
+          (assert (= 2 (getf result :planned) (getf result :complete)))
+          (assert (= 50000 (+ (rhg.probes:probe-work-remaining budget) (getf result :work))))
+          (destructuring-bind (disabled sham) rows
+            (assert (equal (getf sham :anchor) (getf disabled :anchor)))
+            (assert (equal (getf sham :input) (getf disabled :input)))
+            (assert (eq :commit-ok (getf sham :outcome)))
+            (assert (eq :invalid-carrier (getf disabled :outcome)))
+            (assert (= 1 (getf (getf sham :effects) :state-changes)))
+            (assert (zerop (getf (getf disabled :effects) :state-changes))))))
+      (assert (equal before (rhg.engine::snapshot-world source))))))
+
 (defun run-probe-tests ()
   (dolist (test '(test-probe-forks-and-matched-interventions test-f18-relay-calibration
                   test-probe-panel-admission test-probe-shuffle-and-ablation-invariants
@@ -328,7 +358,7 @@
                   test-relay-flattening-ports-and-stock test-relay-independent-child-panel
                   test-work-meter-replay test-metered-probe-admission-and-exhaustion
                   test-patch-activity-transfer-rollback test-neighborhood-edge-generation
-                  test-native-relay-readouts))
+                  test-native-relay-readouts test-flat-rule-probe-controls-and-budget))
     (funcall test)
     (format t "~A passed.~%" test))
-  (format t "M7 relay probe calibration: 13 checks passed.~%"))
+  (format t "M7 probe calibration: 14 checks passed.~%"))

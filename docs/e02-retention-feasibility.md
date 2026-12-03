@@ -26,3 +26,5 @@ All four arms completed all 24 upkeep boundaries. The frozen arms passed the con
 Five of six nominated instances had the same executable signature at their original generation-qualified locations through their due boundary. One instance was absent at a sampled boundary. The current relay assay admitted zero E02 candidates in either arm. The behavioral retention endpoint is therefore unmeasured. The measured caps also fall below the 1,830,000-work reservation of the existing structural relay calibration. A compatible E02 assay needs its own work measurement. [Reference probe reservation](probe-work-results.md)
 
 Local evidence is in `runs/e02-retention-feasibility-002/result.sexp`, with SHA-256 `52e1d12401a4057dc9f2f2690f317adf9f04b859034829a72e928ea1fb3f4945`. The first output directory preserves a compile failure before any arm advanced. The corrected run used the entire original roster and horizon.
+
+A later flat-rule probe recovered an authored bit change. Whole-world cloning exceeded the native E02 work allowance. [Flat probe and work profile](e02-flat-probe.md)

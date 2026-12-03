@@ -3,7 +3,7 @@
   (:export #:make-relay-spec #:run-relay-panel #:make-f18-fixture #:f18-spec #:f18-control-spec
            #:run-relay-structure-panel #:make-probe-budget #:probe-work-remaining
            #:make-structure-work-limits #:measure-production-work #:run-metered-structure-panel
-           #:run-native-relay-panel #:audit-relay-loss))
+           #:run-native-relay-panel #:audit-relay-loss #:run-flat-rule-panel))
 
 (in-package #:rhg.probes)
 
