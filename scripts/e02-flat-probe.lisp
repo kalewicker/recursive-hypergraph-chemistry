@@ -10,20 +10,22 @@
 (defconstant +setup-limit+ 24000)
 (defconstant +cell-limit+ 78000)
 (defparameter *probe-seeds* '(701 702))
+(defparameter *preview-seeds* '(703 704))
 
-(defun collect-panel (source identity)
+(defun collect-panel (source identity &optional preview)
   (let* ((rows nil)
          (budget (rhg.probes:make-probe-budget (* 4 +paired-cap+)))
          (result (rhg.probes:run-flat-rule-panel
-                  source identity *probe-seeds* budget +setup-limit+ +cell-limit+
-                  (lambda (row) (push row rows)))))
+                  source identity (if preview *preview-seeds* *probe-seeds*) budget
+                  (if preview 170000 +setup-limit+) (if preview 30000 +cell-limit+)
+                  (lambda (row) (push row rows)) :preview preview)))
     (append result (list :remaining (rhg.probes:probe-work-remaining budget) :rows (nreverse rows)))))
 
-(defun authored-panel ()
+(defun authored-panel (&optional preview)
   (let* ((world (rhg.engine:make-flat-world :width 1 :height 1 :reserves '((0 32 40 0))))
          (actor (rhg.engine:install-ribbon world 0 (rhg.engine::token-vector #x41 #x51 #x25))))
     (rhg.probes::fixture-edit world nil (lambda (tx) (rhg.engine:tx-new-atom tx 0)))
-    (collect-panel world (rhg.engine::ref-identity actor))))
+    (collect-panel world (rhg.engine::ref-identity actor) preview)))
 
 (defun first-native-candidate (measure)
   (let* ((config (rhg.config:read-config (merge-pathnames "configs/E02.sexp" *root*)))
@@ -65,6 +67,11 @@
                  ((equal arguments '("profile"))
                   (list :schema 1 :work-schema rhg.engine:+work-schema+ :cap +paired-cap+
                         :native (first-native-candidate #'profile-native-checkpoint)))
-                 (t (error "Expected no arguments or profile.")))
+                 ((equal arguments '("preview"))
+                  (list :schema 1 :work-schema rhg.engine:+work-schema+ :cap +paired-cap+
+                        :method :staged-preview :seeds *preview-seeds* :authored (authored-panel t)
+                        :native (first-native-candidate (lambda (world identity)
+                                                         (collect-panel world identity t)))))
+                 (t (error "Expected no arguments, profile, or preview.")))
            :pretty nil))
   (terpri))

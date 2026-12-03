@@ -5,12 +5,12 @@
     (if owner (carrier-pool owner)
         (aref (world-patches world) (tx-overlay-payer overlay)))))
 
-(defun executable-program (world row)
+(defun executable-program (world row &optional (cache (world-cache-p world)))
   (let ((carrier (vertex-carrier row)))
     (when (executable-carrier-p carrier)
       (cached-ribbon-program carrier (world-decoder-mode world)
                             (world-hierarchy-p world) (world-interfaces-p world)
-                            (world-calls-p world) (world-cache-p world)))))
+                            (world-calls-p world) cache))))
 
 (defun tx-pay-call (tx)
   (with-tx-edit (tx world overlay)

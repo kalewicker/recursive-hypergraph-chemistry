@@ -27,3 +27,17 @@ sbcl --noinform --script scripts/e02-flat-probe.lisp profile
 ```
 
 Local evidence is in `runs/e02-flat-probe-001/`. The panel and profile SHA-256 values are `e2fce90a14b0f87a162c4b197d2c6ce6f98c7e9a0a40f09c03e3d974a6d867cf` and `a6b8037752e668fe35b44a5963231822f789c64b8f55d92bc1241a3b257ba9ae`.
+
+## Staged preview calibration
+
+Restore and validate one private world during setup. Each trial uses the same matcher, VM, and paid transaction overlay as a committed reaction. A successful preview reads the staged effects, returns `:would-commit`, and aborts the overlay. Cleanup restores the trial's head token, attempt fee, and PRNG state. The preview decodes without caching and the panel still requires strict, flat worlds with interfaces and calls disabled.
+
+Use the original authored and native source selection with fresh probe seeds 703 and 704. Keep the prior panel as a separate record. Reserve 170,000 work for setup and 30,000 for each of four cells, 290,000 total against the same 348,653-work cap. Check the authored one-bit effect and the disabled trial outcomes. The native response remains open to measurement. The preview tests compare staged outputs with committing clones and check the pretrial state after metered interruptions.
+
+```sh
+sbcl --noinform --script scripts/e02-flat-probe.lisp preview
+```
+
+The authored preview completed four trials for 5,307 work and recovered one staged bit change in each sham. Both disabled trials returned `:invalid-carrier`. The native preview completed four trials for 159,467 work. The nominated patch had zero active tokens at the checkpoint, so all four trials returned `:no-energy` at the attempt fee. There is no behavioral response measurement for that candidate under funded conditions. A committing clone agreed with every native trial.
+
+Both preview and original reports reproduced byte for byte. The preview record is `runs/e02-flat-preview-002/report.sexp` with SHA-256 `ab118b36749a36e0806206857efad0b49b54a8c1f9bae852ff85122f58b5c54c`. The first preview run is preserved separately. It stopped in the authored control because the staged effect reader attempted to access an absent lineage recorder. After extracting a shared effect reader, the full preview ran with the original seeds and caps.

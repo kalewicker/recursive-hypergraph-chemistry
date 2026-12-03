@@ -18,9 +18,40 @@
     (list :vertices-created created :vertices-deleted deleted :state-changes state
           :role-changes role :moves moved :edges-added added :edges-removed removed :rewires rewired)))
 
-(defun flat-rule-cell (image identity seed arm)
-  (let* ((fork (rhg.engine::restore-snapshot (rhg.engine::copy-checkpoint-state image)))
-         (actor (first (resolve-path fork (list identity))))
+(defun commit-flat-attempt (world payer actor anchor contacts)
+  (let ((outcome nil) (event nil))
+    (rhg.engine:call-with-lineage world
+     (lambda () (setf outcome (rhg.engine::ribbon-attempt world payer actor anchor contacts)))
+     :window 0 :emit (lambda (record) (setf event record)))
+    (rhg.engine:validate-world world)
+    (values outcome event)))
+
+(defun preview-flat-attempt (world payer actor anchor contacts)
+  ;; One root transaction on the private assay world. The base attempt fee
+  ;; is the only live physical write before publication.
+  (let* ((pool (aref (rhg.engine::world-patches world) payer))
+         (active (rhg.engine::patch-active pool))
+         (spent (rhg.engine::patch-spent pool)))
+    (multiple-value-bind (tx status) (rhg.engine:begin-tx world payer :actor actor :anchor anchor)
+      (unless tx (return-from preview-flat-attempt status))
+      (unwind-protect
+           (let* ((overlay (rhg.engine::active-overlay tx))
+                  (program (rhg.engine::executable-program world (rhg.engine::vertex-at world actor) nil)))
+             (unless program (return-from preview-flat-attempt :invalid-carrier))
+             (let ((outcome (rhg.engine::run-ribbon-frame tx program actor anchor contacts)))
+               (unless (eq outcome :staged) (return-from preview-flat-attempt outcome))
+               (let ((vertices (rhg.engine::tx-layer-rows (rhg.engine::tx-overlay-vertices overlay)))
+                     (edges (rhg.engine::tx-layer-rows (rhg.engine::tx-overlay-edges overlay))))
+                 (values :would-commit
+                         (rhg.engine::describe-overlay-effects overlay
+                                                               (rhg.engine::sorted-keys vertices)
+                                                               (rhg.engine::sorted-keys edges))))))
+        (rhg.engine:abort-tx tx)
+        (setf (rhg.engine::patch-active pool) active
+              (rhg.engine::patch-spent pool) spent)))))
+
+(defun flat-rule-cell (fork identity seed arm attempt)
+  (let* ((actor (first (resolve-path fork (list identity))))
          (row (rhg.engine::vertex-at fork actor))
          (payer (rhg.engine::vertex-patch row))
          (carrier (rhg.engine::vertex-carrier row))
@@ -32,8 +63,7 @@
            (loop for ref in contacts for local = (rhg.engine::vertex-at fork ref)
                  when (and (= (rhg.engine::vertex-patch local) payer)
                            (null (rhg.engine::vertex-carrier local)))
-                   collect ref))
-         (event nil))
+                   collect ref)))
     (rhg.engine::charge-work :readouts (length contacts))
     (unless eligible
       (return-from flat-rule-cell (list :status :no-primitive-anchor)))
@@ -41,24 +71,27 @@
            (anchor (nth (rhg.util:rng-below draw (length eligible)) eligible))
            (before (rhg.engine::vertex-at fork anchor))
            (index (rhg.engine:handle-id head))
-           (byte (rhg.engine::token-byte (aref rows index)))
-           (outcome nil))
+           (token (aref rows index))
+           (prng (rhg.engine::world-prng fork))
+           (prng-before (rhg.util:prng-state prng)))
       (rhg.engine::charge-work :edits)
-      (setf (aref rows index) (rhg.engine::token-vertex head (if (eq arm :sham) byte 0))
-            (rhg.util:prng-state (rhg.engine::world-prng fork)) (rhg.util:derive-seed seed #x4D41544348))
-      (rhg.engine:call-with-lineage fork
-       (lambda () (setf outcome (rhg.engine::ribbon-attempt fork payer actor anchor contacts)))
-       :window 0 :emit (lambda (record) (setf event record)))
-      (rhg.engine:validate-world fork)
-      (rhg.engine::charge-work :readouts (+ 1 (length (getf event :vertex-effects))
-                                              (length (getf event :edge-effects))))
-      (list :status :complete :anchor (rhg.engine::ref-identity anchor)
-            :input (list (rhg.engine::vertex-state before) (rhg.engine::vertex-role before))
-            :outcome outcome :effects (flat-rule-effects event)
-            :syntax-edits (length (getf event :structural-ancestry))))))
+      (unwind-protect
+           (progn
+             (setf (aref rows index) (rhg.engine::token-vertex head (if (eq arm :sham)
+                                                                      (rhg.engine::token-byte token) 0))
+                   (rhg.util:prng-state prng) (rhg.util:derive-seed seed #x4D41544348))
+             (multiple-value-bind (outcome event) (funcall attempt fork payer actor anchor contacts)
+               (rhg.engine::charge-work :readouts (+ 1 (length (getf event :vertex-effects))
+                                                       (length (getf event :edge-effects))))
+               (list :status :complete :anchor (rhg.engine::ref-identity anchor)
+                     :input (list (rhg.engine::vertex-state before) (rhg.engine::vertex-role before))
+                     :outcome outcome :effects (flat-rule-effects event)
+                     :syntax-edits (length (getf event :structural-ancestry)))))
+        (setf (aref rows index) token
+              (rhg.util:prng-state prng) prng-before)))))
 
-(defun run-flat-rule-panel (source identity seeds budget setup-limit cell-limit emit)
-  "Reserve and run paired one-attempt probes on clones of a strict flat world."
+(defun run-flat-rule-panel (source identity seeds budget setup-limit cell-limit emit &key preview)
+  "Reserve paired flat-world probes. PREVIEW stages each reaction on one restored world."
   (validate-probe-seeds seeds)
   (check-type setup-limit (integer 1))
   (check-type cell-limit (integer 1))
@@ -70,7 +103,7 @@
   (let* ((planned (* 2 (length seeds)))
          (reserved (+ setup-limit (* planned cell-limit)))
          (used 0) (complete 0)
-         (image nil) (opening nil))
+        (image nil) (opening nil) (fork nil))
     (multiple-value-bind (admitted available) (reserve-panel-work budget reserved)
       (unless admitted
         (return-from run-flat-rule-panel
@@ -96,15 +129,23 @@
                                      :work (rhg.engine:work-meter-total rhg.engine::*work-meter*)
                                      :reservation reserved :available available)))
                            (rhg.engine::charge-work :readouts (length signature))
-                           (setf image (rhg.engine::snapshot-world source)
-                                 opening (list :checksum (rhg.engine::snapshot-checksum image)
+                           (let ((snapshot (rhg.engine::snapshot-world source)))
+                             (when preview (setf fork (rhg.engine::restore-snapshot snapshot)))
+                             (setf image snapshot
+                                   opening (list :checksum (rhg.engine::snapshot-checksum snapshot)
                                                :attempt (rhg.engine:world-attempt-clock source)
-                                               :actor (rhg.engine::carrier-identity row) :signature signature))
+                                               :actor (rhg.engine::carrier-identity row) :signature signature)))
                            (list :status :complete))))))
                (dolist (seed seeds)
                  (dolist (arm '(:sham :disabled))
                    (let ((row (if image
-                                  (metered cell-limit (lambda () (flat-rule-cell image identity seed arm)))
+                                  (metered cell-limit
+                                    (lambda ()
+                                      (if preview
+                                          (flat-rule-cell fork identity seed arm #'preview-flat-attempt)
+                                          (flat-rule-cell (rhg.engine::restore-snapshot
+                                                           (rhg.engine::copy-checkpoint-state image))
+                                                          identity seed arm #'commit-flat-attempt))))
                                   (list :status :unstarted))))
                      (when (eq :complete (getf row :status)) (incf complete))
                      (funcall emit (append (list :seed seed :arm arm) opening row)))))

@@ -351,6 +351,37 @@
             (assert (zerop (getf (getf disabled :effects) :state-changes))))))
       (assert (equal before (rhg.engine::snapshot-world source))))))
 
+(defun test-flat-rule-preview-equivalence-and-exhaustion ()
+  (let* ((world (rhg.engine:make-flat-world :width 1 :height 1 :reserves '((0 32 40 0))))
+         (actor (rhg.engine:install-ribbon world 0 (rhg.engine::token-vector #x41 #x51 #x25)))
+         (identity (rhg.engine::ref-identity actor)))
+    (rhg.probes::fixture-edit world nil (lambda (tx) (rhg.engine:tx-new-atom tx 0)))
+    (rhg.engine::ensure-schedule world)
+    (let ((opening (rhg.engine::snapshot-world world)))
+      (dolist (arm '(:sham :disabled))
+        (let* ((meter (rhg.engine:make-work-meter))
+               (expected (rhg.probes::flat-rule-cell (rhg.engine::restore-snapshot opening)
+                                                     identity 703 arm #'rhg.probes::commit-flat-attempt))
+               (preview (rhg.engine:call-with-work-meter
+                          meter (lambda ()
+                                  (rhg.probes::flat-rule-cell world identity 703 arm
+                                                              #'rhg.probes::preview-flat-attempt)))))
+          (when (eq :commit-ok (getf expected :outcome))
+            (setf (getf expected :outcome) :would-commit))
+          (assert (equal expected preview))
+          (assert (equal opening (rhg.engine::snapshot-world world)))
+          (loop for limit below (rhg.engine:work-meter-total meter)
+                do (assert (handler-case
+                               (progn
+                                 (rhg.engine:call-with-work-meter
+                                  (rhg.engine:make-work-meter limit)
+                                  (lambda () (rhg.probes::flat-rule-cell world identity 703 arm
+                                                                        #'rhg.probes::preview-flat-attempt)))
+                                 nil)
+                             (rhg.engine:work-exhausted () t)))
+                   (rhg.engine::require-lineage-boundary world)
+                   (assert (equal opening (rhg.engine::snapshot-world world)))))))))
+
 (defun run-probe-tests ()
   (dolist (test '(test-probe-forks-and-matched-interventions test-f18-relay-calibration
                   test-probe-panel-admission test-probe-shuffle-and-ablation-invariants
@@ -358,7 +389,8 @@
                   test-relay-flattening-ports-and-stock test-relay-independent-child-panel
                   test-work-meter-replay test-metered-probe-admission-and-exhaustion
                   test-patch-activity-transfer-rollback test-neighborhood-edge-generation
-                  test-native-relay-readouts test-flat-rule-probe-controls-and-budget))
+                  test-native-relay-readouts test-flat-rule-probe-controls-and-budget
+                  test-flat-rule-preview-equivalence-and-exhaustion))
     (funcall test)
     (format t "~A passed.~%" test))
-  (format t "M7 probe calibration: 14 checks passed.~%"))
+  (format t "M7 probe calibration: 15 checks passed.~%"))
