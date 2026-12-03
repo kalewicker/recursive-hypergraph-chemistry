@@ -41,3 +41,26 @@ sbcl --noinform --script scripts/e02-flat-probe.lisp preview
 The authored preview completed four trials for 5,307 work and recovered one staged bit change in each sham. Both disabled trials returned `:invalid-carrier`. The native preview completed four trials for 159,467 work. The nominated patch had zero active tokens at the checkpoint, so all four trials returned `:no-energy` at the attempt fee. There is no behavioral response measurement for that candidate under funded conditions. A committing clone agreed with every native trial.
 
 Both preview and original reports reproduced byte for byte. The preview record is `runs/e02-flat-preview-002/report.sexp` with SHA-256 `ab118b36749a36e0806206857efad0b49b54a8c1f9bae852ff85122f58b5c54c`. The first preview run is preserved separately. It stopped in the authored control because the staged effect reader attempted to access an absent lineage recorder. After extracting a shared effect reader, the full preview ran with the original seeds and caps.
+
+## Funded detection and follow-up calibration
+
+Use the same authored bit-setting rule with an empty active pool and 120 spent tokens. For the native panel, use the original E02 seed-101 candidate and follow its signature and generation-qualified location at each upkeep boundary through detection plus 20 epochs. If the nominated instance becomes absent at a sampled boundary, retain that outcome and leave its follow-up cells unstarted.
+
+At each assayed checkpoint, recycle enough spent tokens in the private payer pool to reach 65 active tokens. This covers the attempt fee and leaves the larger energy guard threshold of 64 available to the matcher. Use that pool in both probe arms. If the spent pool cannot supply the shortfall, record the funding failure and leave all cells unstarted. The report records opening and intervention balances. Production worlds continue on the original trajectory.
+
+Use probe seeds 705–706 at detection and 707–708 at follow-up. The two native panels share the prior 348,653-work cap. Each reserves 168,000 setup work and 1,500 work per cell, totaling 174,000 per panel. The authored fixture uses a separate calibration budget. Keep all assigned trials and record any setup or cell exhaustion. The authored shams should stage a bit change. The native responses are open to measurement.
+
+```sh
+sbcl --noinform --script scripts/e02-flat-probe.lisp funded
+```
+
+All four authored trials and all eight native trials completed. The native panels used 319,467 work in total and left 29,186 available. The same executable signature was present at every sampled boundary through epoch 21.
+
+| Native checkpoint | Opening active | Opening spent | Recycled for test | Sham bit flips | Disabled bit flips | Work |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Epoch 1 | 0 | 352 | 65 | 2 of 2 | 0 of 2 | 159,608 |
+| Epoch 21 | 29 | 348 | 36 | 1 of 2 | 0 of 2 | 159,859 |
+
+The other follow-up sham returned `:no-match`. The funded result shows that the ribbon can still produce the effect in the later graph. These fresh anchor draws did not establish a repeatable follow-up response. All eight native previews matched runs that committed on separate clones.
+
+The report reproduced byte for byte. Local evidence is in `runs/e02-flat-funded-001/report.sexp` with SHA-256 `d4988bec27d9e58c4a117263a9b0051e6fc93db50edef1f489952e3a32861562`.

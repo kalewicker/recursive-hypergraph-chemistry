@@ -90,11 +90,29 @@
         (setf (aref rows index) token
               (rhg.util:prng-state prng) prng-before)))))
 
-(defun run-flat-rule-panel (source identity seeds budget setup-limit cell-limit emit &key preview)
+(defun fund-flat-preview (world payer active-floor)
+  "Fund the private payer pool from its own spent tokens."
+  (let* ((pool (aref (rhg.engine::world-patches world) payer))
+         (active (rhg.engine::patch-active pool))
+         (spent (rhg.engine::patch-spent pool))
+         (required (max 0 (- active-floor active)))
+         (available (<= required spent))
+         (recycled (if available required 0)))
+    (rhg.engine::charge-work :state)
+    (incf (rhg.engine::patch-active pool) recycled)
+    (decf (rhg.engine::patch-spent pool) recycled)
+    (list :status (if available :funded :insufficient-spent)
+          :payer payer :active-floor active-floor :opening-active active :opening-spent spent
+          :recycled recycled :trial-active (+ active recycled) :trial-spent (- spent recycled))))
+
+(defun run-flat-rule-panel (source identity seeds budget setup-limit cell-limit emit &key preview active-floor)
   "Reserve paired flat-world probes. PREVIEW stages each reaction on one restored world."
   (validate-probe-seeds seeds)
   (check-type setup-limit (integer 1))
   (check-type cell-limit (integer 1))
+  (check-type active-floor (or null (integer 1)))
+  (when (and active-floor (not preview))
+    (error "A funded panel requires staged previews."))
   (unless (and (eq :strict (rhg.engine:world-decoder-mode source))
                (not (rhg.engine:world-hierarchy-p source))
                (not (rhg.engine:world-interfaces-p source))
@@ -103,7 +121,7 @@
   (let* ((planned (* 2 (length seeds)))
          (reserved (+ setup-limit (* planned cell-limit)))
          (used 0) (complete 0)
-        (image nil) (opening nil) (fork nil))
+        (image nil) (opening nil) (fork nil) (funding nil))
     (multiple-value-bind (admitted available) (reserve-panel-work budget reserved)
       (unless admitted
         (return-from run-flat-rule-panel
@@ -131,11 +149,18 @@
                            (rhg.engine::charge-work :readouts (length signature))
                            (let ((snapshot (rhg.engine::snapshot-world source)))
                              (when preview (setf fork (rhg.engine::restore-snapshot snapshot)))
-                             (setf image snapshot
-                                   opening (list :checksum (rhg.engine::snapshot-checksum snapshot)
-                                               :attempt (rhg.engine:world-attempt-clock source)
-                                               :actor (rhg.engine::carrier-identity row) :signature signature)))
-                           (list :status :complete))))))
+                             (setf opening (list :checksum (rhg.engine::snapshot-checksum snapshot)
+                                                 :attempt (rhg.engine:world-attempt-clock source)
+                                                 :actor (rhg.engine::carrier-identity row) :signature signature))
+                             (when active-floor
+                               (setf funding (fund-flat-preview fork (rhg.engine::vertex-patch row) active-floor)))
+                             (if (eq :insufficient-spent (getf funding :status))
+                                 (list :status :insufficient-spent)
+                                 (progn
+                                   ;; Charge shared schedule construction to setup.
+                                   (when funding (rhg.engine::ensure-schedule fork))
+                                   (setf image snapshot)
+                                   (list :status :complete)))))))))
                (dolist (seed seeds)
                  (dolist (arm '(:sham :disabled))
                    (let ((row (if image
@@ -149,7 +174,8 @@
                                   (list :status :unstarted))))
                      (when (eq :complete (getf row :status)) (incf complete))
                      (funcall emit (append (list :seed seed :arm arm) opening row)))))
-               (list :status (if (= planned complete) :complete :indeterminate)
-                     :setup (getf setup :status) :planned planned :complete complete
-                     :work used :reservation reserved :available available)))
+               (append (list :status (if (= planned complete) :complete :indeterminate)
+                             :setup (getf setup :status) :planned planned :complete complete
+                             :work used :reservation reserved :available available)
+                       (when funding (list :funding funding)))))
         (settle-panel-work budget reserved used)))))

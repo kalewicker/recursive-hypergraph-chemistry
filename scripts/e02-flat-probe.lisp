@@ -11,10 +11,18 @@
 (defconstant +cell-limit+ 78000)
 (defparameter *probe-seeds* '(701 702))
 (defparameter *preview-seeds* '(703 704))
+(defconstant +funded-floor+ 65)
+(defconstant +funded-setup-limit+ 168000)
+(defconstant +funded-cell-limit+ 1500)
+(defparameter *funded-detection-seeds* '(705 706))
+(defparameter *funded-follow-up-seeds* '(707 708))
+
+(defun shared-probe-budget ()
+  (rhg.probes:make-probe-budget (* 4 +paired-cap+)))
 
 (defun collect-panel (source identity &optional preview)
   (let* ((rows nil)
-         (budget (rhg.probes:make-probe-budget (* 4 +paired-cap+)))
+         (budget (shared-probe-budget))
          (result (rhg.probes:run-flat-rule-panel
                   source identity (if preview *preview-seeds* *probe-seeds*) budget
                   (if preview 170000 +setup-limit+) (if preview 30000 +cell-limit+)
@@ -45,6 +53,48 @@
     (values (rhg.engine:call-with-work-meter meter function)
             (rhg.engine:work-meter-total meter))))
 
+(defun collect-funded-panel (world identity seeds budget)
+  (let* ((rows nil)
+         (result (rhg.probes:run-flat-rule-panel
+                  world identity seeds budget +funded-setup-limit+ +funded-cell-limit+
+                  (lambda (row) (push row rows)) :preview t :active-floor +funded-floor+)))
+    (append result (list :remaining (rhg.probes:probe-work-remaining budget) :rows (nreverse rows)))))
+
+(defun funded-authored-panel ()
+  (let* ((world (rhg.engine:make-flat-world :width 1 :height 1 :reserves '((0 32 40 80))))
+         (actor (rhg.engine:install-ribbon world 0 (rhg.engine::token-vector #x41 #x51 #x25)))
+         (payer (aref (rhg.engine::world-patches world) 0)))
+    (rhg.probes::fixture-edit world nil (lambda (tx) (rhg.engine:tx-new-atom tx 0)))
+    (rhg.engine::debit-energy payer (rhg.engine::patch-active payer))
+    (collect-funded-panel world (rhg.engine::ref-identity actor) *funded-detection-seeds*
+                          (shared-probe-budget))))
+
+(defun root-rule-signature (world identity)
+  (let* ((ref (first (rhg.probes::resolve-path world (list identity) :errorp nil)))
+         (row (when ref (rhg.engine::vertex-at world ref))))
+    (when row (rhg.engine::current-rule-signature world (rhg.engine::vertex-carrier row)))))
+
+(defun funded-native-follow-up (world identity)
+  (let* ((budget (shared-probe-budget))
+         (signature (root-rule-signature world identity))
+         (first-epoch (rhg.engine:world-upkeep-epoch world))
+         (due-epoch (+ first-epoch 20))
+         (stride (* rhg.engine:+fast-epoch-attempts+ rhg.engine::+fast-epochs-per-upkeep+))
+         (detection (collect-funded-panel world identity *funded-detection-seeds* budget))
+         (loss nil))
+    (assert signature)
+    (loop for epoch from (1+ first-epoch) to due-epoch
+          do (rhg.engine:run-world world (* epoch stride))
+             (unless (or loss (equal signature (root-rule-signature world identity)))
+               (setf loss epoch)))
+    (rhg.engine:validate-world world)
+    (list :due-epoch due-epoch :terminal-attempt (rhg.engine:world-attempt-clock world)
+          :first-absence loss :detection detection
+          :follow-up (if loss
+                         (list :status :candidate-absent :planned 4 :complete 0 :work 0)
+                         (collect-funded-panel world identity *funded-follow-up-seeds* budget))
+          :remaining (rhg.probes:probe-work-remaining budget))))
+
 (defun profile-native-checkpoint (world identity)
   (multiple-value-bind (image capture) (measure-work (lambda () (rhg.engine::snapshot-world world)))
     (multiple-value-bind (copy copy-work) (measure-work (lambda () (rhg.engine::copy-checkpoint-state image)))
@@ -72,6 +122,12 @@
                         :method :staged-preview :seeds *preview-seeds* :authored (authored-panel t)
                         :native (first-native-candidate (lambda (world identity)
                                                          (collect-panel world identity t)))))
-                 (t (error "Expected no arguments, profile, or preview.")))
+                 ((equal arguments '("funded"))
+                  (list :schema 1 :work-schema rhg.engine:+work-schema+ :cap +paired-cap+
+                        :method :funded-preview :active-floor +funded-floor+
+                        :detection-seeds *funded-detection-seeds* :follow-up-seeds *funded-follow-up-seeds*
+                        :authored (funded-authored-panel)
+                        :native (first-native-candidate #'funded-native-follow-up)))
+                 (t (error "Expected no arguments, profile, preview, or funded.")))
            :pretty nil))
   (terpri))

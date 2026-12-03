@@ -382,6 +382,39 @@
                    (rhg.engine::require-lineage-boundary world)
                    (assert (equal opening (rhg.engine::snapshot-world world)))))))))
 
+(defun test-flat-rule-funding-is-matched-and-private ()
+  (let* ((world (rhg.engine:make-flat-world :width 1 :height 1 :reserves '((0 32 40 40))))
+         (actor (rhg.engine:install-ribbon world 0 (rhg.engine::token-vector #x41 #x51 #x25)))
+         (identity (rhg.engine::ref-identity actor))
+         (pool (aref (rhg.engine::world-patches world) 0)))
+    (rhg.probes::fixture-edit world nil (lambda (tx) (rhg.engine:tx-new-atom tx 0)))
+    (rhg.engine::debit-energy pool (rhg.engine::patch-active pool))
+    (let ((opening (rhg.engine::snapshot-world world))
+          (rows nil))
+      (flet ((emit (row) (push row rows)))
+        (let* ((result (rhg.probes:run-flat-rule-panel
+                        world identity '(705) (rhg.probes:make-probe-budget 100000) 10000 1000 #'emit
+                        :preview t :active-floor 65))
+               (funding (getf result :funding)))
+          (assert (= 2 (getf result :complete)))
+          (assert (= 0 (getf funding :opening-active)))
+          (assert (= 65 (getf funding :trial-active) (getf funding :recycled)))
+          (assert (= (getf funding :opening-spent) (+ 65 (getf funding :trial-spent))))
+          (destructuring-bind (disabled sham) rows
+            (assert (equal (getf sham :anchor) (getf disabled :anchor)))
+            (assert (eq :would-commit (getf sham :outcome)))
+            (assert (= 1 (getf (getf sham :effects) :state-changes)))
+            (assert (eq :invalid-carrier (getf disabled :outcome)))))
+        (setf rows nil)
+        (let ((result (rhg.probes:run-flat-rule-panel
+                       world identity '(705) (rhg.probes:make-probe-budget 100000) 10000 1000 #'emit
+                       :preview t :active-floor 81)))
+          (assert (eq :insufficient-spent (getf result :setup)))
+          (assert (= 2 (getf result :planned) (length rows)))
+          (assert (= 0 (getf result :complete) (getf (getf result :funding) :recycled)))
+          (assert (every (lambda (row) (eq :unstarted (getf row :status))) rows))))
+      (assert (equal opening (rhg.engine::snapshot-world world))))))
+
 (defun run-probe-tests ()
   (dolist (test '(test-probe-forks-and-matched-interventions test-f18-relay-calibration
                   test-probe-panel-admission test-probe-shuffle-and-ablation-invariants
@@ -390,7 +423,8 @@
                   test-work-meter-replay test-metered-probe-admission-and-exhaustion
                   test-patch-activity-transfer-rollback test-neighborhood-edge-generation
                   test-native-relay-readouts test-flat-rule-probe-controls-and-budget
-                  test-flat-rule-preview-equivalence-and-exhaustion))
+                  test-flat-rule-preview-equivalence-and-exhaustion
+                  test-flat-rule-funding-is-matched-and-private))
     (funcall test)
     (format t "~A passed.~%" test))
-  (format t "M7 probe calibration: 15 checks passed.~%"))
+  (format t "M7 probe calibration: 16 checks passed.~%"))
