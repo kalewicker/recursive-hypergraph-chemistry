@@ -450,6 +450,55 @@
             (assert (eq (if (= (getf row :seed) left-seed) :anchor-unavailable :complete)
                         (getf row :status)))))))))
 
+(defun test-flat-rule-endpoint-intervention ()
+  (let* ((source (rhg.engine:make-flat-world :width 1 :height 1 :reserves '((0 48 80 0))))
+         (actor (rhg.engine:install-ribbon source 0 rhg.engine::*s1-flip*))
+         (identity (rhg.engine::ref-identity actor))
+         (anchor (rhg.probes::fixture-edit source nil (lambda (tx) (rhg.engine:tx-new-atom tx 1))))
+         (partner (rhg.probes::fixture-edit source nil (lambda (tx) (rhg.engine:tx-new-atom tx 0))))
+         (anchor-id (rhg.engine::ref-identity anchor))
+         (partner-id (rhg.engine::ref-identity partner))
+         (rows nil))
+    (rhg.probes::fixture-edit source nil
+     (lambda (tx) (rhg.engine:tx-add-edge tx (list anchor 0) (list partner 0))))
+    (rhg.engine::ensure-schedule source)
+    (let ((opening (rhg.engine::snapshot-world source)))
+      (flet ((run (registered-partner)
+               (setf rows nil)
+               (rhg.probes:run-flat-rule-panel
+                source identity '(711) (rhg.probes:make-probe-budget 200000) 12000 1000
+                (lambda (row) (push row rows)) :preview t
+                :anchor-roster (list (cons 711 anchor-id)) :partner-identity registered-partner)))
+        (assert (= 8 (getf (run partner-id) :complete)))
+        (dolist (row rows)
+          (let* ((bits (getf row :endpoint-bits))
+                 (sham (eq :sham (getf row :arm)))
+                 (hit (and sham (= 1 (second bits)))))
+            (assert (= (first bits) (first (getf row :input))))
+            (assert (equal (when hit (list anchor-id)) (getf row :state-changed-refs)))
+            (assert (eq (cond (hit :would-commit) (sham :no-match) (t :invalid-carrier))
+                        (getf row :outcome)))))
+        (assert (= 0 (getf (run (list (first partner-id) (1+ (second partner-id)))) :complete)))
+        (assert (= 8 (length rows)))
+        (assert (every (lambda (row) (eq :partner-unavailable (getf row :status))) rows)))
+      (let* ((meter (rhg.engine:make-work-meter))
+             (success (rhg.engine:call-with-work-meter
+                       meter (lambda ()
+                               (rhg.probes::flat-endpoint-cell source identity 711 :sham
+                                                               anchor-id partner-id '(0 1))))))
+        (assert (eq :would-commit (getf success :outcome)))
+        (loop for limit below (rhg.engine:work-meter-total meter)
+              do (assert (handler-case
+                             (progn
+                               (rhg.engine:call-with-work-meter
+                                (rhg.engine:make-work-meter limit)
+                                (lambda () (rhg.probes::flat-endpoint-cell source identity 711 :sham
+                                                                         anchor-id partner-id '(0 1))))
+                               nil)
+                           (rhg.engine:work-exhausted () t)))
+                 (rhg.engine::require-lineage-boundary source)
+                 (assert (equal opening (rhg.engine::snapshot-world source))))))))
+
 (defun run-probe-tests ()
   (dolist (test '(test-probe-forks-and-matched-interventions test-f18-relay-calibration
                   test-probe-panel-admission test-probe-shuffle-and-ablation-invariants
@@ -460,7 +509,8 @@
                   test-native-relay-readouts test-flat-rule-probe-controls-and-budget
                   test-flat-rule-preview-equivalence-and-exhaustion
                   test-flat-rule-funding-is-matched-and-private
-                  test-flat-rule-anchor-roster-preserves-generations))
+                  test-flat-rule-anchor-roster-preserves-generations
+                  test-flat-rule-endpoint-intervention))
     (funcall test)
     (format t "~A passed.~%" test))
-  (format t "M7 probe calibration: 17 checks passed.~%"))
+  (format t "M7 probe calibration: 18 checks passed.~%"))

@@ -85,3 +85,25 @@ All eight trials completed for 319,760 work, leaving 28,893 of the shared cap. B
 The decoded rule requires the port-0 partner to be a role-zero primitive in state 1. The state change at slot 38's partner satisfies a guard that failed at detection. The same anchor also changed state, and this panel did not intervene on either endpoint. The result documents a context-dependent response on an unchanged anchor roster.
 
 Committing clones agreed with every trial, and the report reproduced byte for byte. Local evidence is in `runs/e02-flat-fixed-anchors-001/report.sexp` with SHA-256 `358fad256c910d38a932eae3e628428bca937f1af94f749ce219f903bc9c099a`.
+
+## Endpoint bit intervention
+
+Use the same E02 seed-101 ribbon at slot 265 generation 1 and the two primitives at slots 38 and 39, both generation 1. At epochs 1 and 21, cross anchor bits 0 and 1 with partner bits 0 and 1. Each combination has a sham on the ribbon and a disabled-ribbon control. Use matcher seed 711 for all trials. Both endpoint bits are written in each cell on the private probe world before staging the attempt. The response is one staged state change at slot 38.
+
+Require the original primitive identities and a binary edge joining their port-0 endpoints. Record lost targets or unavailable partners without substitution. The registered expectation is a flip in shams with partner bit 1 and zero flips with partner bit 0. All disabled trials should produce zero flips. Count all 16 assigned trials. Each checkpoint panel reserves 166,000 setup work and 1,000 per cell, or 174,000 total, under the existing 348,653 cap. The active-token floor stays at 65.
+
+```sh
+sbcl --noinform --script scripts/e02-flat-probe.lisp endpoint-bits
+```
+
+All 16 trials completed for 320,921 work, leaving 27,732. The partner's assigned bit predicted the response at both checkpoints, across both starting anchor bits.
+
+| Trial condition | Epoch 1 | Epoch 21 |
+| --- | --- | --- |
+| Sham, partner bit 0 | 0 of 2 anchor flips | 0 of 2 anchor flips |
+| Sham, partner bit 1 | 2 of 2 anchor flips | 2 of 2 anchor flips |
+| Disabled ribbon | 0 of 4 anchor flips | 0 of 4 anchor flips |
+
+Every positive trial identified slot 38 generation 1 as the only vertex with a staged bit change. Under the funded assay, setting the partner's bit to 1 was sufficient for a flip in the detection graph, and clearing it blocked the flip in the follow-up graph. This establishes the bit requirement for this ribbon and the registered endpoint pair at these two checkpoints.
+
+All trials agreed with committing clones. The full report and the older fixed-anchor and funded reports reproduced byte for byte. Local evidence is in `runs/e02-flat-endpoint-bits-001/report.sexp`, SHA-256 `4d88ed817296fbfebf6113f0db998f8111f75b564ff8994961c22bbb633b38b1`.
