@@ -30,3 +30,5 @@ All three rescued carriers acquired the exact one-copy encoding previously obser
 Each deletion cost two active tokens, including its attempt fee, and released one matter unit to the edge owner. Each one-byte copy cost two matter units and five active tokens including its own fee. The paired trials used 2,675,869 of 5,000,000 work units. Independent replay verified all 14 deletion-and-copy branches, the three rescues, and the four native checksums. The report reproduced byte for byte.
 
 Local evidence is in `runs/e02-selector-edge-removal-001/report.sexp`, with SHA-256 `0a0d5bc86c94d51e810277b99348827bdea758bcbf9bcd8c99b0248dd37f52de`.
+
+The three rescued branches and their shams were followed for 20 upkeep epochs with unchanged native scheduling. [Retention results](e02-rescued-rule-retention.md)
