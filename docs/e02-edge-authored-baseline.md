@@ -37,3 +37,5 @@ The opening world held 36 authored carriers, of which 24 were executable under E
 Independent committing replays confirmed all 45 authored outcomes, the five native links, and the opening carrier census. A plain scheduler replay reproduced the terminal checksum. A rerun reproduced the report byte for byte, and the three earlier edge reports remained byte-identical.
 
 Local evidence is in `runs/e02-edge-authored-baseline-001/report.sexp`, with SHA-256 `d0c9c002acbbbcda9119febe347fde2a0e8aaea901b3ff61378d23f229396d35`.
+
+A subsequent test covered every selectable match at the same checkpoints. `S2-BOND` could reach the descendant's partner on one of eight matches per input. [Match support results](e02-edge-match-support.md)

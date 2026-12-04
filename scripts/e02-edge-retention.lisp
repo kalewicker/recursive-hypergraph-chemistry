@@ -299,10 +299,64 @@
       (assert (= 9 (length (remove-duplicates entries :test #'equal :key (lambda (entry) (getf entry :encoding))))))
       entries)))
 
-(defun run-authored-baseline (world)
+(defun collect-edge-matches (world payer actor anchor contacts)
+  (let* ((pool (aref (rhg.engine::world-patches world) payer))
+         (active (rhg.engine::patch-active pool))
+         (spent (rhg.engine::patch-spent pool)))
+    (multiple-value-bind (tx status) (rhg.engine:begin-tx world payer :actor actor :anchor anchor)
+      (unless tx (return-from collect-edge-matches (values nil status 0)))
+      (unwind-protect
+           (let ((program (rhg.engine::executable-program world (rhg.engine::vertex-at world actor) nil))
+                 (overlay (rhg.engine::active-overlay tx)))
+             (if program
+                 (rhg.engine::collect-matches world payer program actor anchor contacts
+                                              :fuel (rhg.engine::tx-overlay-match-left overlay) :overlay overlay)
+                 (values nil :invalid-carrier 0)))
+        (rhg.engine:abort-tx tx)
+        (setf (rhg.engine::patch-active pool) active
+              (rhg.engine::patch-spent pool) spent)))))
+
+(defun match-witness-states (count native-state)
+  (let ((states (make-array count :initial-element nil)))
+    (loop for state below 256
+          unless (= state native-state)
+            do (let ((index (rhg.util:rng-below (rhg.util:make-prng state) count)))
+                 (unless (aref states index) (setf (aref states index) state))))
+    (coerce states 'list)))
+
+(defun preview-match-support (world payer actor anchor contacts replacement)
+  (let* ((rng (rhg.engine::world-prng world))
+         (native-state (rhg.util:prng-state rng)))
+    (flet ((sample-matches ()
+             (multiple-value-bind (matches outcome checks) (collect-edge-matches world payer actor anchor contacts)
+               (let* ((count (length matches))
+                      (native-index (when matches (rhg.util:rng-below (rhg.util:make-prng native-state) count)))
+                      (states (if matches (match-witness-states count native-state)
+                                  (list (if (zerop native-state) 1 0))))
+                      (choices
+                        (loop for state in states for index from 0
+                              for choice = (list :index (when matches index) :state state)
+                              collect (if state
+                                          (progn (setf (rhg.util:prng-state rng) state)
+                                                 (append choice (preview-edge world payer actor anchor contacts nil)))
+                                          (append choice (list :outcome :unwitnessed :partner nil))))))
+                 (list :status :compared :match-outcome outcome :checks checks :native-index native-index
+                       :matches (mapcar (lambda (regs) (map 'list #'rhg.engine::ref-identity regs)) matches)
+                       :choices choices)))))
+      (unwind-protect
+           (if replacement
+               (rhg.probes::call-with-flat-comparison-carrier world *identity* replacement #'sample-matches)
+               (sample-matches))
+        (setf (rhg.util:prng-state rng) native-state)))))
+
+(defun support-native-choice (cell)
+  (nth (or (getf cell :native-index) 0) (getf cell :choices)))
+
+(defun run-authored-baseline (world &key match-support)
   (let* ((catalog (opening-catalog world))
          (meter (rhg.engine:make-work-meter +cap+))
          (rows nil) (exhausted nil))
+    (assert (not (rhg.engine::world-calls-p world)))
     (assert (member *identity* (getf (second catalog) :placements) :test #'equal))
     (rhg.engine:run-world world (* 3 +stride+))
     (let ((signature (native-signature world)))
@@ -314,15 +368,16 @@
                                  (rhg.engine:call-with-work-meter
                                   meter
                                   (lambda ()
-                                    (let ((replacement (rhg.probes::make-flat-comparison-carrier
-                                                        (carrier-at world actor) (getf entry :encoding))))
-                                      (if replacement
-                                          (list* :status :compared (preview-edge world payer actor anchor contacts replacement))
-                                          (list :status :baseline-unavailable)))))
+                                    (let ((replacement (when entry (rhg.probes::make-flat-comparison-carrier
+                                                                    (carrier-at world actor) (getf entry :encoding)))))
+                                      (cond ((and entry (null replacement)) (list :status :baseline-unavailable))
+                                            (match-support (preview-match-support world payer actor anchor contacts replacement))
+                                            (t (list* :status :compared
+                                                      (preview-edge world payer actor anchor contacts replacement)))))))
                                (rhg.engine:work-exhausted ()
                                  (setf exhausted t)
                                  (list :status :work-exhausted))))))
-                   (list* :name (getf entry :name) result))))
+                   (list* :name (if entry (getf entry :name) :descendant) result))))
         (loop for (attempt anchor-id s2-partner) in *baseline-witnesses*
               do (rhg.engine:run-world world (1- attempt))
                  (let ((checksum (checkpoint-checksum world)) (row nil) (actual nil) (event nil))
@@ -342,19 +397,29 @@
                                                  :anchor anchor-id :payer payer :matter matter :active active
                                                  :matcher (rhg.engine::world-prng-state world) :contacts (length contacts)
                                                  :cells (mapcar (lambda (entry) (sample payer actor anchor contacts entry))
-                                                                catalog))))))))
+                                                                (if match-support (cons nil catalog) catalog)))))))))
                     :window 0 :emit (lambda (record) (setf event record)))
                    (let* ((partner (native-edge-partner row actual event))
-                          (s2 (second (getf row :cells))))
+                          (cells (getf row :cells))
+                          (s2 (find :s2-bond cells :key (lambda (cell) (getf cell :name))))
+                          (s2-choice (if match-support (support-native-choice s2) s2)))
                      (assert (equal '(100 1) partner))
-                     (when (eq (getf s2 :status) :compared)
-                       (assert (and (eq (getf s2 :outcome) :would-commit) (equal (getf s2 :partner) s2-partner))))
+                     (when (and s2-choice (not (eq (getf s2-choice :outcome) :unwitnessed))
+                                (eq (getf s2 :status) :compared))
+                       (assert (and (eq (getf s2-choice :outcome) :would-commit)
+                                    (equal (getf s2-choice :partner) s2-partner))))
+                     (when match-support
+                       (let ((choice (support-native-choice (first cells))))
+                         (when (and choice (not (eq (getf choice :outcome) :unwitnessed)))
+                           (assert (and (eq (getf choice :outcome) :would-commit)
+                                        (equal (getf choice :partner) partner))))))
                      (push (append row (list :actual actual :native-partner partner)) rows)))))
       (rhg.engine:run-world world (* 35 +stride+))
       (rhg.engine:validate-world world)
       (let ((terminal (checkpoint-checksum world)))
         (assert (= terminal 13183739136775532989))
-        (list :type :e02-edge-authored-baseline :schema 1 :work-schema rhg.engine:+work-schema+ :seed +seed+
+        (list :type (if match-support :e02-edge-match-support :e02-edge-authored-baseline)
+              :schema 1 :work-schema rhg.engine:+work-schema+ :seed +seed+
               :identity *identity* :signature signature :catalog catalog :cap +cap+
               :work (rhg.engine:work-meter-total meter) :exhausted exhausted :rows (nreverse rows)
               :terminal-attempt (* 35 +stride+) :terminal-checksum terminal)))))
@@ -374,6 +439,7 @@
                             diagnosis))
                          ((equal arguments '("native")) (run-native-window world))
                          ((equal arguments '("authored-baseline")) (run-authored-baseline world))
-                         (t (error "Expected no argument, matter, native, or authored-baseline.")))))
+                         ((equal arguments '("match-support")) (run-authored-baseline world :match-support t))
+                         (t (error "Expected no argument, matter, native, authored-baseline, or match-support.")))))
       (write report :pretty nil))
     (terpri)))
