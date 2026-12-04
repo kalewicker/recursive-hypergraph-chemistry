@@ -9,9 +9,13 @@
 (defconstant +cap+ 5000000)
 (defconstant +retention-setup-cap+ 2000000)
 (defconstant +partner-probe-cap+ 347170)
+(defconstant +response-cap+ 3000000)
 (defconstant +upkeep-stride+ (* rhg.engine:+fast-epoch-attempts+ rhg.engine::+fast-epochs-per-upkeep+))
 (defparameter *roster* '((103 42) (103 169) (104 159) (104 187) (106 102) (106 255) (106 340)))
 (defparameter *rescued-roster* '((103 42) (104 187) (106 102)))
+(defparameter *response-witnesses*
+  '((103 133 (77 1)) (106 448 (145 1)) (106 645 (172 1)) (106 49153 (147 1))
+    (106 57401 (152 1)) (106 73788 (99 1)) (106 139402 (100 1))))
 (defparameter *authored* (coerce rhg.engine::*s2-bond* 'list))
 (defparameter *single-copy* (list* (first *authored*) 2 (rest *authored*)))
 (defparameter *double-copy* (list* (first *authored*) 2 (rest *single-copy*)))
@@ -22,10 +26,15 @@
       (assert (and (eq (getf report :type) type) (eql (getf report :schema) 1)))
       report)))
 
+(defun root-row-for-identity (world identity)
+  (let ((row (rhg.engine::row-at (rhg.engine::world-vertices world) (first identity))))
+    (when (and row (equal (subseq identity 0 2) (rhg.engine::ref-identity (rhg.engine::vertex-handle row))))
+      row)))
+
 (defun root-ref (world identity)
-  (let* ((row (rhg.engine::row-at (rhg.engine::world-vertices world) (first identity)))
-         (ref (rhg.engine::vertex-handle row)))
-    (assert (equal (list (first identity) (second identity)) (rhg.engine::ref-identity ref)))
+  (let* ((row (root-row-for-identity world identity))
+         (ref (and row (rhg.engine::vertex-handle row))))
+    (assert ref)
     (when (third identity) (assert (= (third identity) (rhg.engine:ribbon-version world ref))))
     ref))
 
@@ -349,16 +358,132 @@
               (list :comparison-cap +partner-probe-cap+ :comparison-work (rhg.engine:work-meter-total probe-meter)
                     :comparison-exhausted probe-exhausted)))))
 
+(defun response-matter-donor (world payer)
+  (let ((local (rhg.engine::neighborhood world payer)))
+    (loop for pool across (rhg.engine::world-patches world) for index from 0
+          do (rhg.engine::charge-work :readouts)
+          when (and (not (member index local)) (plusp (rhg.engine::patch-matter pool))) return index)))
+
+(defun response-partner-shares (world payer actor anchor contacts partner)
+  (let ((pair (compare-rescued-partners world payer actor anchor contacts)))
+    (append pair (list :target-share
+                       (list :authored (rhg.probes::flat-partner-probability (getf pair :authored) partner)
+                             :rescued (rhg.probes::flat-partner-probability (getf pair :rescued) partner))))))
+
+(defun supply-response-resources (world payer)
+  (multiple-value-bind (matter active spent) (rhg.engine:patch-balances world payer)
+    (when (< (+ active spent) 4) (return-from supply-response-resources (list :status :insufficient-energy)))
+    (let ((donor (when (zerop matter) (response-matter-donor world payer))))
+      (when (and (zerop matter) (null donor)) (return-from supply-response-resources (list :status :matter-unavailable)))
+      (when donor
+        (let ((patches (rhg.engine::world-patches world)))
+          (rhg.engine::charge-work :edits 2)
+          (decf (rhg.engine::patch-matter (aref patches donor)))
+          (incf (rhg.engine::patch-matter (aref patches payer)))))
+      (let ((funding (rhg.probes::fund-flat-preview world payer 4)))
+        (assert (eq :funded (getf funding :status)))
+        (rhg.engine:validate-world world)
+        (list :status :funded :donor donor :energy funding
+              :balances (multiple-value-list (rhg.engine:patch-balances world payer)))))))
+
+(defun compare-late-response (opening identity source)
+  (let* ((world (rhg.engine::restore-snapshot opening))
+         (actor (root-ref world identity))
+         (payer (getf source :payer))
+         (partner (getf source :native-partner))
+         (anchor-row (root-row-for-identity world (getf source :anchor)))
+         (schedule (rhg.engine::ensure-schedule world)))
+    (cond ((null anchor-row) (list :status :anchor-unavailable))
+          ((/= payer (rhg.engine::vertex-patch anchor-row)) (list :status :anchor-moved))
+          ((not (find actor (aref (rhg.engine::schedule-carriers schedule) payer)))
+           (list :status :actor-unavailable))
+          (t
+           (let* ((anchor (rhg.engine::vertex-handle anchor-row))
+                  (contacts (aref (rhg.engine::schedule-candidates schedule) payer))
+                  (balances (multiple-value-list (rhg.engine:patch-balances world payer)))
+                  (opening-incidence (rhg.engine::ref-identity (rhg.engine:port-edge world anchor 0)))
+                  (native (response-partner-shares world payer actor anchor contacts partner))
+                  (supply (supply-response-resources world payer))
+                  (supplied (when (eq (getf supply :status) :funded)
+                              (response-partner-shares world payer actor anchor contacts partner))))
+             (rhg.engine:validate-world world)
+             (list :status :sampled :opening-balances balances :anchor-port-zero-edge opening-incidence
+                   :anchor-kind (if (rhg.engine::vertex-carrier anchor-row) :carrier :primitive)
+                   :native native :supply supply :supplied supplied))))))
+
+(defun run-response-followups (removal support)
+  (let ((meter (rhg.engine:make-work-meter +response-cap+))
+        (rows nil) (terminals nil) (exhausted nil))
+    (assert (equal *response-witnesses*
+                   (loop for row in (getf support :rows) for seed = (getf row :seed)
+                         append (loop for source in (getf (getf row :cut) :comparisons)
+                                      when (getf source :native-partner)
+                                        collect (list seed (getf source :attempt) (getf source :native-partner))))))
+    (flet ((sample (function)
+             (if exhausted (list :status :unstarted)
+                 (handler-case (rhg.engine:call-with-work-meter meter function)
+                   (rhg.engine:work-exhausted ()
+                     (setf exhausted t)
+                     (list :status :work-exhausted))))))
+      (dolist (row (getf support :rows))
+        (let* ((seed (getf row :seed))
+               (sources (remove-if-not (lambda (entry) (getf entry :native-partner)) (getf (getf row :cut) :comparisons))))
+          (when sources
+            (let* ((start (getf row :attempt))
+                   (identity (getf row :identity))
+                   (history (find-if (lambda (entry) (and (= seed (getf entry :seed)) (= start (getf entry :attempt))))
+                                     (getf removal :rows)))
+                   (manifest (nth-value 1 (rhg.config:read-config (merge-pathnames "configs/E02.sexp" *root*))))
+                   (original (progn (setf (getf manifest :seed) seed) (rhg.engine:make-world (rhg.config::parse-config manifest)))))
+              (rhg.engine:run-world original (1- start))
+              (let ((opening (rhg.engine::snapshot-world original)))
+                (assert (= (getf history :opening-checksum) (rhg.engine::snapshot-checksum opening)))
+                (multiple-value-bind (setup world)
+                    (sample (lambda () (after-cut-copy opening (getf (getf history :native) :event) (getf history :before) t)))
+                  (when world
+                    (assert (equal setup (getf history :cut)))
+                    (rhg.engine:run-world world (getf (getf row :cut) :deadline))
+                    (assert (= (getf (getf row :cut) :terminal-checksum)
+                               (rhg.engine::snapshot-checksum (rhg.engine::snapshot-world world)))))
+                  (dolist (source sources)
+                    (let* ((due (+ (getf source :attempt) (* 20 +upkeep-stride+)))
+                           (image (when world
+                                    (rhg.engine:run-world world (1- due))
+                                    (rhg.engine::snapshot-world world)))
+                           (form (when world
+                                   (let ((recipient (root-row-for-identity world identity)))
+                                     (if recipient (recipient-form world (rhg.engine::vertex-handle recipient)) :unavailable))))
+                           (result (cond ((null world) (list :status :unstarted :setup setup))
+                                         ((not (eq :one-copy form)) (list :status :rule-unavailable))
+                                         (t (sample (lambda () (compare-late-response image identity source)))))))
+                      (push (list :seed seed :source-attempt (getf source :attempt) :anchor (getf source :anchor)
+                                  :target-partner (getf source :native-partner) :follow-up-attempt due :form form
+                                  :opening-checksum (when image (rhg.engine::snapshot-checksum image)) :result result) rows)))
+                  (when world
+                    (rhg.engine:step-world world)
+                    (rhg.engine:validate-world world)
+                    (push (list seed (rhg.engine:world-attempt-clock world)
+                                (rhg.engine::snapshot-checksum (rhg.engine::snapshot-world world))) terminals)))))))))
+    (list :type :e02-rescued-response-followup :schema 1 :work-schema rhg.engine:+work-schema+
+          :cap +response-cap+ :work (rhg.engine:work-meter-total meter) :exhausted exhausted
+          :rows (nreverse rows) :terminals (nreverse terminals))))
+
 (with-standard-io-syntax
   (let ((arguments (uiop:command-line-arguments)))
-    (write (if (member (first arguments) '("retention" "partner-support") :test #'equal)
-               (destructuring-bind (mode recurrence-path removal-path &optional reference-path) arguments
-                 (assert (eql (equal mode "partner-support") (not (null reference-path))))
-                 (run-retention-panel (read-report recurrence-path :e02-binder-recurrence)
-                                      (read-report removal-path :e02-selector-edge-removal)
-                                      (when reference-path (read-report reference-path :e02-rescued-rule-retention))))
-               (destructuring-bind (recurrence-path screen-path) arguments
-                 (run-panel (read-report recurrence-path :e02-binder-recurrence)
-                            (read-report screen-path :e02-binder-copy-screen))))
+    (write (cond ((equal "response-followup" (first arguments))
+                  (destructuring-bind (mode removal-path support-path) arguments
+                    (declare (ignore mode))
+                    (run-response-followups (read-report removal-path :e02-selector-edge-removal)
+                                            (read-report support-path :e02-rescued-partner-support))))
+                 ((member (first arguments) '("retention" "partner-support") :test #'equal)
+                  (destructuring-bind (mode recurrence-path removal-path &optional reference-path) arguments
+                    (assert (eql (equal mode "partner-support") (not (null reference-path))))
+                    (run-retention-panel (read-report recurrence-path :e02-binder-recurrence)
+                                         (read-report removal-path :e02-selector-edge-removal)
+                                         (when reference-path (read-report reference-path :e02-rescued-rule-retention)))))
+                 (t
+                  (destructuring-bind (recurrence-path screen-path) arguments
+                    (run-panel (read-report recurrence-path :e02-binder-recurrence)
+                               (read-report screen-path :e02-binder-copy-screen)))))
            :pretty nil)
     (terpri)))

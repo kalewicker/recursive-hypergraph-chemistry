@@ -25,3 +25,5 @@ Across all 40 proposals, the rescued rule had a higher modal partner share in se
 Independent committing replays verified all 178 outcomes and the three rescued branch checksums. The six-branch retention record, the earlier origin and match-projection reports, and the new support report reproduced byte for byte.
 
 Local evidence is in `runs/e02-rescued-partner-support-001/report.sexp`, with SHA-256 `a013bd6c22ad7b7f4866823c7dd01e6259ff0635d78582cac9dd9856a72ef419`.
+
+Each of the seven edge responses was followed at the same anchor 20 upkeep epochs later. [Response follow-up](e02-rescued-response-followup.md)

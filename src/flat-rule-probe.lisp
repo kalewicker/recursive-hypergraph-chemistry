@@ -320,6 +320,12 @@
 (defun flat-native-choice (cell)
   (nth (or (getf cell :native-index) 0) (getf cell :choices)))
 
+(defun flat-partner-probability (cell partner)
+  (let ((choices (getf cell :choices)))
+    (when (and choices (notany (lambda (choice) (eq (getf choice :outcome) :unwitnessed)) choices))
+      (/ (count partner choices :test #'equal :key (lambda (choice) (getf choice :partner)))
+         (length choices)))))
+
 (defun flat-root-change (event)
   "Describe paid root effects with carrier versions and syntax ancestry omitted."
   (flet ((physical-vertex (row)
