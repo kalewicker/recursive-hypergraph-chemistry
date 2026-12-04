@@ -232,6 +232,16 @@
            (funcall run))
       (setf (aref rows index) original))))
 
+(defun preview-flat-comparison (world payer actor anchor contacts replacement)
+  "Preview a replacement on the selected root proposal and restore its matcher seed."
+  (let* ((prng (rhg.engine::world-prng world))
+         (state (rhg.util:prng-state prng)))
+    (unwind-protect
+         (call-with-flat-comparison-carrier
+          world (rhg.engine::ref-identity actor) replacement
+          (lambda () (preview-flat-attempt world payer actor anchor contacts)))
+      (setf (rhg.util:prng-state prng) state))))
+
 (defun call-with-flat-contact-context (fork pair extras context run)
   (rhg.engine::charge-work :readouts 2)
   (destructuring-bind (first-id second-id) extras

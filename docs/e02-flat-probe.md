@@ -164,3 +164,33 @@ All 16 trials completed for 326,165 work, leaving 22,488. The registered extras 
 The descendant has a narrower match domain under these prescribed inputs. One extra in state 1 fails the distinct-primitive requirement. Two extras in state 0 fail the state-1 requirement. The assay establishes a persistent difference from the authored response on this registered input set. Natural exposure to such restricted contact lists and population-level effects remain unmeasured.
 
 Committing clones agreed with all 16 trials and used the recorded contact lists in scheduler order. The new and earlier reports reproduced byte for byte. Local evidence is in `runs/e02-flat-contact-context-001/report.sexp`, SHA-256 `994230c0b82deea3b09281acb43f0e8d89d24d9d578c255824bed9308e9afbab`.
+
+## Native scheduler exposure
+
+Follow the same E02 seed-101 carrier from the end of upkeep epoch 1 through epoch 21. Count every native root proposal that selects its registered generation. In the version-17 subset, classify a proposal as funded when its payer has at least two active tokens before the attempt. This pays the attempt and single flip. Compare the first funded proposal and every fourth funded proposal thereafter.
+
+For each comparison, temporarily install the verified authored encoding and preview it on the selected anchor with the actual scheduler contacts, payer pool, and matcher seed. Restore the carrier and PRNG before the original proposal runs. Keep native outcomes and all sampled rows, including exhausted and unstarted comparisons if the 348,653-work cap is reached. The cap covers preparing the replacement and staging each comparison. The production replay and proposal counting are outside that meter.
+
+Use the same original root graph throughout. A checksum comparison with an ordinary replay checks that the exposure audit leaves the production trajectory intact. The sample is systematic within one trajectory.
+
+```sh
+sbcl --noinform --script scripts/e02-flat-probe.lisp native-exposure
+```
+
+The sampled audit used 8,162 work. A separate complete census uses the same carrier, checkpoints, comparison, and work cap, with every funded version-17 proposal assigned a comparison. The sampled result stays archived.
+
+```sh
+sbcl --noinform --script scripts/e02-flat-probe.lisp native-exposure-full
+```
+
+The scheduler selected the carrier 9,090 times. It was version 17 at every selection. Of those proposals, 8,898 had fewer than two active tokens at the payer. Both encodings agreed on all 192 funded proposals.
+
+| Authored result | Descendant result | Funded proposals |
+| --- | --- | ---: |
+| Staged anchor flip | Committed anchor flip | 61 |
+| No match | No match | 88 |
+| Permission denied | Permission denied | 43 |
+
+The complete census used 28,430 work. The narrower response measured under restricted contacts produced zero differences on the funded proposals observed in this trajectory. An independent pass reconstructed scheduler draws and reran all 192 authored trials on committing clones. An ordinary replay reproduced the trial's terminal checkpoint checksum.
+
+Both exposure reports reproduced byte for byte. Local evidence is in `runs/e02-native-exposure-001/report.sexp` and `runs/e02-native-exposure-full-001/report.sexp`, with SHA-256 values `b195394a30361813c49d996d0cab8e194dd1993c11e9446057ff51b78a7ef49a` and `90f860b4753765670c48cc2082d77a6fdc05a5abd2199dcfeccc9ef14bf11f55`.

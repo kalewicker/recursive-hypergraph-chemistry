@@ -559,6 +559,31 @@
           (assert (equal (when hit (list (first ids))) (getf row :state-changed-refs)))))
       (assert (equal opening (rhg.engine::snapshot-world world))))))
 
+(defun test-native-proposal-preview-preserves-trajectory ()
+  (let* ((source (rhg.engine:make-flat-world :width 1 :height 1 :reserves '((0 32 70 0))))
+         (actor (rhg.engine:install-ribbon source 0 (rhg.engine::token-vector #x41 #x10 #x25))))
+    (dotimes (index 2)
+      (rhg.probes::fixture-edit source nil (lambda (tx) (rhg.engine:tx-new-atom tx 0))))
+    (let* ((control (rhg.engine::restore-snapshot (rhg.engine::snapshot-world source)))
+           (body (rhg.engine::vertex-carrier (rhg.engine::vertex-at source actor)))
+           (replacement (rhg.probes::make-flat-comparison-carrier body '(65 16 37)))
+           (count 0)
+           (predicted nil))
+      (dotimes (index 40)
+        (let ((actual (rhg.engine:step-world
+                       source :observe-root-proposal
+                       (lambda (payer chosen anchor contacts)
+                         (incf count)
+                         (assert (eq actor chosen))
+                         (let ((before (rhg.engine::snapshot-world source)))
+                           (setf predicted (rhg.probes::preview-flat-comparison
+                                            source payer chosen anchor contacts replacement))
+                           (assert (equal before (rhg.engine::snapshot-world source))))))))
+          (assert (eq actual (if (eq :would-commit predicted) :commit-ok predicted)))
+          (assert (eq actual (rhg.engine:step-world control)))))
+      (assert (= 40 count))
+      (assert (equal (rhg.engine::snapshot-world control) (rhg.engine::snapshot-world source))))))
+
 (defun run-probe-tests ()
   (dolist (test '(test-probe-forks-and-matched-interventions test-f18-relay-calibration
                   test-probe-panel-admission test-probe-shuffle-and-ablation-invariants
@@ -572,7 +597,8 @@
                   test-flat-rule-anchor-roster-preserves-generations
                   test-flat-rule-endpoint-intervention
                   test-flat-rule-authored-comparison-conserves-matter
-                  test-flat-rule-restricted-contact-context))
+                  test-flat-rule-restricted-contact-context
+                  test-native-proposal-preview-preserves-trajectory))
     (funcall test)
     (format t "~A passed.~%" test))
-  (format t "M7 probe calibration: 20 checks passed.~%"))
+  (format t "M7 probe calibration: 21 checks passed.~%"))

@@ -140,7 +140,7 @@
           (values (ribbon-attempt world 0 self ref contacts :scope-path path) ref self path))
         (values :no-carrier ref nil path))))
 
-(defun choose-attempt (world)
+(defun choose-attempt (world &optional observe-root-proposal)
   (let* ((schedule (ensure-schedule world))
          (anchors (schedule-anchors schedule))
          (rng (world-prng world)))
@@ -151,14 +151,19 @@
               (interior-attempt world anchor)
               (let* ((payer (vertex-patch (vertex-at world anchor)))
                      (carriers (aref (schedule-carriers schedule) payer))
-                     (self (aref carriers (rhg.util:rng-below rng (length carriers)))))
-                (values (ribbon-attempt world payer self anchor (aref (schedule-candidates schedule) payer))
+                     (self (aref carriers (rhg.util:rng-below rng (length carriers))))
+                     (contacts (aref (schedule-candidates schedule) payer)))
+                (when observe-root-proposal (funcall observe-root-proposal payer self anchor contacts))
+                (values (ribbon-attempt world payer self anchor contacts)
                         anchor self)))))))
 
-(defun step-world (world &key boundary-traffic patch-activity)
-  "Advance one attempt and return outcome, anchor, carrier, path, and recycled U."
+(defun step-world (world &key boundary-traffic patch-activity observe-root-proposal)
+  "Advance one attempt. OBSERVE-ROOT-PROPOSAL receives payer, actor, anchor, and
+contacts before the attempt fee. The callback must preserve those inputs and
+restore any temporary state changes before returning."
   (check-type boundary-traffic (or null boundary-traffic))
   (check-type patch-activity (or null patch-activity))
+  (check-type observe-root-proposal (or null function))
   (when (and patch-activity (not (patch-valid-p world (patch-activity-patch patch-activity))))
     (error "Activity meter patch is outside the world."))
   (let ((*boundary-traffic* boundary-traffic)
@@ -168,18 +173,18 @@
           ;; Finish the outcome and epoch updates before invoking an external sink.
           (multiple-value-prog1
               (let ((*lineage-emit* (lambda (record) (setf event record))))
-                (advance-attempt world))
+                (advance-attempt world observe-root-proposal))
             (when event (funcall emit event))))
-        (advance-attempt world))))
+        (advance-attempt world observe-root-proposal))))
 
-(defun advance-attempt (world)
+(defun advance-attempt (world &optional observe-root-proposal)
   (when (= (world-attempt-clock world) (1- (ash 1 64)))
     (error "Attempt clock is exhausted."))
   (when (and (world-scratch world) (tx-overlay-ticket (world-scratch world)))
     (error "Cannot step with an open transaction."))
   (charge-work :ticks)
   (incf (world-attempt-clock world))
-  (multiple-value-bind (result anchor self scope-path) (choose-attempt world)
+  (multiple-value-bind (result anchor self scope-path) (choose-attempt world observe-root-proposal)
     (when scope-path (incf (world-scoped-attempts world)))
     (incf (gethash result (world-outcome-counts world) 0))
     (let ((recycled 0))

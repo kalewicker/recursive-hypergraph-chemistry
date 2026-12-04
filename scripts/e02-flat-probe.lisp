@@ -24,6 +24,7 @@
 (defconstant +reversion-edit-attempt+ 814)
 (defconstant +authored-comparison-seed+ 713)
 (defconstant +contact-comparison-seed+ 714)
+(defconstant +native-sample-stride+ 4)
 
 (defun shared-probe-budget ()
   (rhg.probes:make-probe-budget (* 4 +paired-cap+)))
@@ -227,6 +228,73 @@
                 :schedule-work schedule :validation-work validate
                 :per-cell-overhead overhead :four-cell-minimum (+ capture (* 4 overhead))))))))
 
+(defun native-exposure (world identity &optional (stride +native-sample-stride+))
+  (unless (and (equal identity '(265 1)) (= 1 (rhg.engine:world-upkeep-epoch world)))
+    (error "The native candidate does not match the registered exposure audit."))
+  (let* ((history (trace-reversion-edit identity))
+         (ref (first (rhg.probes::resolve-path world (list identity))))
+         (body (rhg.engine::vertex-carrier (rhg.engine::vertex-at world ref)))
+         (start (rhg.engine:world-attempt-clock world))
+         (end (+ start (* 20 rhg.engine:+fast-epoch-attempts+ rhg.engine::+fast-epochs-per-upkeep+)))
+         (meter (rhg.engine:make-work-meter +paired-cap+))
+         (total 0)
+         (eligible 0)
+         (unfunded 0)
+         (other-version 0)
+         (exhausted nil)
+         (samples nil)
+         (actual-counts (make-hash-table :test #'eq))
+         (sample nil)
+         (replacement
+           (rhg.engine:call-with-work-meter
+            meter (lambda () (rhg.probes::make-flat-comparison-carrier body (getf history :authored-bytes))))))
+    (assert replacement)
+    (assert (equal (coerce (rhg.engine:ribbon-bytes world ref) 'list) (getf history :derived-bytes)))
+    ;; The registered readout is valid for these programs' single OP_FLIP V1.
+    (dolist (bytes (list (getf history :authored-bytes) (getf history :derived-bytes)))
+      (let ((program (rhg.engine::decode-strict-ribbon (apply #'rhg.engine::token-vector bytes))))
+        (assert (equal '(16 1 1) (coerce (rhg.engine::ribbon-program-code program) 'list)))))
+    (flet ((observe (payer actor anchor contacts)
+             (when (eq actor ref)
+               (incf total)
+               (let* ((row (rhg.engine::vertex-at world actor))
+                      (version (rhg.engine::carrier-version (rhg.engine::vertex-carrier row)))
+                      (active (nth-value 1 (rhg.engine:patch-balances world payer))))
+                 (cond ((/= 17 version) (incf other-version))
+                       ((< active 2) (incf unfunded))
+                       (t
+                        (incf eligible)
+                        (when (zerop (mod (1- eligible) stride))
+                          (let ((authored
+                                  (if exhausted :unstarted
+                                      (handler-case
+                                          (rhg.engine:call-with-work-meter
+                                           meter
+                                           (lambda () (rhg.probes::preview-flat-comparison
+                                                       world payer actor anchor contacts replacement)))
+                                        (rhg.engine:work-exhausted ()
+                                          (setf exhausted t)
+                                          :exhausted)))))
+                            (setf sample (list :rank eligible :attempt (rhg.engine:world-attempt-clock world)
+                                               :anchor (rhg.engine::ref-identity anchor) :payer payer
+                                               :active active :contacts (length contacts) :authored authored))))))))))
+      (loop while (< (rhg.engine:world-attempt-clock world) end)
+            do (setf sample nil)
+               (multiple-value-bind (status anchor actor)
+                   (rhg.engine:step-world world :observe-root-proposal #'observe)
+                 (declare (ignore anchor))
+                 (when (eq actor ref) (incf (gethash status actual-counts 0)))
+                 (when sample (push (append sample (list :descendant status)) samples)))))
+    (rhg.engine:validate-world world)
+    (list :start-attempt start :terminal-attempt end :actor identity
+          :proposals total :eligible eligible :unfunded unfunded :other-version other-version
+          :native-outcomes (sort (loop for status being the hash-keys in actual-counts using (hash-value count)
+                                       collect (cons status count))
+                                 #'string< :key #'car)
+          :sample-stride stride :samples (nreverse samples)
+          :exhausted exhausted :work (rhg.engine:work-meter-total meter)
+          :terminal-checksum (rhg.engine::snapshot-checksum (rhg.engine::snapshot-world world)))))
+
 (with-standard-io-syntax
   (let ((arguments (uiop:command-line-arguments)))
     (write (cond ((null arguments)
@@ -275,6 +343,14 @@
                         :seed +contact-comparison-seed+ :anchor *endpoint-anchor* :partner *endpoint-partner*
                         :native (first-native-candidate
                                  (lambda (world identity) (encoding-native-follow-up world identity t t)))))
-                 (t (error "Expected no arguments, profile, preview, funded, fixed-anchors, endpoint-bits, ancestral, authored, or contact-context.")))
+                 ((member arguments '(("native-exposure") ("native-exposure-full")) :test #'equal)
+                  (list :schema 1 :work-schema rhg.engine:+work-schema+ :cap +paired-cap+
+                        :method :native-scheduler-exposure
+                        :native (first-native-candidate
+                                 (lambda (world identity)
+                                   (native-exposure world identity
+                                                    (if (equal arguments '("native-exposure-full"))
+                                                        1 +native-sample-stride+))))))
+                 (t (error "Expected no arguments, profile, preview, funded, fixed-anchors, endpoint-bits, ancestral, authored, contact-context, native-exposure, or native-exposure-full.")))
            :pretty nil))
   (terpri))
