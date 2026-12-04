@@ -23,3 +23,5 @@ All three source contrasts reproduced. At follow-up, zero of three reproduced. B
 The six paired probes used 9,243 of 347,170 work units. A separate replay on committing clones verified all 12 branch results, both endpoint assignments for each source proposal, and the zero free matter balances at follow-up. A plain scheduler replay matched the epoch 24 and epoch 35 checksums. A repeat of the staged assay produced a byte-identical report.
 
 Local evidence is in `runs/e02-edge-retention-001/report.sexp`, with SHA-256 `7bf5b6c996dcc774c67926bcce1170ecf36d713e4bb14d80418aa7564e1effdd`.
+
+A later diagnostic repeated these three checkpoints after transferring one unit of matter into the payer on a private copy. [Matter diagnostic and results](e02-edge-matter.md)

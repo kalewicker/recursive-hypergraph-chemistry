@@ -8,6 +8,7 @@
 
 (defconstant +stride+ (* rhg.engine:+fast-epoch-attempts+ rhg.engine::+fast-epochs-per-upkeep+))
 (defconstant +cap+ 347170)
+(defconstant +matter-cap+ 1200000)
 (defconstant +seed+ 102)
 (defconstant +payer+ 10)
 (defconstant +digest+ 10397578543440268790)
@@ -18,6 +19,12 @@
   '((49180 (174 1) 21 (154 1) (164 1))
     (78015 (169 1) 14 (103 1) (100 1))
     (233518 (175 1) 6 (98 1) (100 1))))
+
+;; Follow-up attempt, original opening checksum, source matcher state.
+(defparameter *matter-checkpoints*
+  '((376860 12080996779020384997 18060865320797960025)
+    (405695 1338595275470681841 11628869588517703926)
+    (561198 4068737514704111905 17533513374244823207)))
 
 (defun checkpoint-checksum (world)
   (rhg.engine::snapshot-checksum (rhg.engine::snapshot-world world)))
@@ -84,10 +91,50 @@
                        (rhg.engine::patch-active pool) active
                        (rhg.engine::patch-spent pool) spent))))))))
 
-(defun run-follow-ups (world)
+(defun matter-donor (world)
+  (let ((local (rhg.engine::neighborhood world +payer+)))
+    (loop for pool across (rhg.engine::world-patches world) for index from 0
+          do (rhg.engine::charge-work :readouts)
+          when (and (not (member index local)) (plusp (rhg.engine::patch-matter pool)))
+            return index)))
+
+(defun matter-follow-up (world actor signature witness source authored)
+  (declare (ignore actor))
+  (destructuring-bind (attempt checksum matcher)
+      (assoc (1+ (rhg.engine:world-attempt-clock world)) *matter-checkpoints*)
+    (declare (ignore attempt))
+    (let ((opening (rhg.engine::snapshot-world world)))
+      (assert (= checksum (rhg.engine::snapshot-checksum opening)))
+      (assert (= matcher (getf source :matcher)))
+      (let* ((fork (rhg.engine::restore-snapshot opening))
+             (target (first (rhg.probes::resolve-path fork (list *identity*))))
+             (patches (rhg.engine::world-patches fork))
+             (payer (aref patches +payer+)))
+        (assert (and (zerop (rhg.engine::patch-matter payer))
+                     (>= (rhg.engine::patch-active payer) (third witness))))
+        (let* ((control (follow-up fork target signature witness source authored))
+               (pair (getf control :pair))
+               (donor-index (matter-donor fork)))
+          (assert (and (eq (getf (getf pair :authored) :outcome) :no-matter)
+                       (eq (getf (getf pair :descendant) :outcome) :no-matter)))
+          (if (null donor-index)
+              (list :status :donor-unavailable :control control)
+              (let* ((donor (aref patches donor-index))
+                     (before (rhg.engine::patch-matter donor)))
+                (rhg.engine::charge-work :edits 2)
+                (decf (rhg.engine::patch-matter donor))
+                (incf (rhg.engine::patch-matter payer))
+                (rhg.engine:validate-world fork)
+                (let ((treatment (follow-up fork target signature witness source authored)))
+                  (list :status (getf treatment :status) :control control :treatment treatment
+                        :transfer (list :donor donor-index :donor-before before
+                                        :donor-after (rhg.engine::patch-matter donor)
+                                        :payer +payer+ :payer-before 0 :payer-after (rhg.engine::patch-matter payer)))))))))))
+
+(defun run-follow-ups (world &key (cap +cap+) (follow-up-function #'follow-up) (type :e02-edge-retention))
   (let* ((actor (first (rhg.probes::resolve-path world (list *identity*))))
          (authored (coerce (rhg.engine:ribbon-bytes world actor) 'list))
-         (meter (rhg.engine:make-work-meter +cap+))
+         (meter (rhg.engine:make-work-meter cap))
          (sources (make-hash-table))
          (rows nil) (signature nil) (first-change nil) (exhausted nil) (epoch-24 nil))
     (labels ((sample (function)
@@ -119,7 +166,8 @@
             do (when witness
                  (let* ((original (gethash (first witness) sources))
                         (opening (checkpoint-checksum world))
-                        (result (sample (lambda () (follow-up world (live-actor) signature witness original authored)))))
+                        (result (sample (lambda () (funcall follow-up-function world (live-actor) signature
+                                                            witness original authored)))))
                    (assert (= opening (checkpoint-checksum world)))
                    (push (list :source-witness witness :source original :follow-up-attempt attempt
                                :opening-checksum opening :first-signature-change first-change :follow-up result) rows)))
@@ -139,9 +187,9 @@
                      (setf epoch-24 (checkpoint-checksum world))
                      (assert (= epoch-24 6490699989516639969)))))))
     (rhg.engine:validate-world world)
-    (list :type :e02-edge-retention :schema 1 :work-schema rhg.engine:+work-schema+ :seed +seed+
+    (list :type type :schema 1 :work-schema rhg.engine:+work-schema+ :seed +seed+
           :identity *identity* :payer +payer+ :signature signature :authored authored :rows (nreverse rows)
-          :exhausted exhausted :work (rhg.engine:work-meter-total meter) :cap +cap+
+          :exhausted exhausted :work (rhg.engine:work-meter-total meter) :cap cap
           :epoch-24-checksum epoch-24 :first-signature-change first-change
           :terminal-attempt (rhg.engine:world-attempt-clock world) :terminal-checksum (checkpoint-checksum world))))
 
@@ -150,5 +198,14 @@
   (declare (ignore config))
   (setf (getf manifest :seed) +seed+)
   (with-standard-io-syntax
-    (write (run-follow-ups (rhg.engine:make-world (rhg.config::parse-config manifest))) :pretty nil)
+    (let* ((world (rhg.engine:make-world (rhg.config::parse-config manifest)))
+           (arguments (uiop:command-line-arguments))
+           (report (cond ((null arguments) (run-follow-ups world))
+                         ((equal arguments '("matter"))
+                          (let ((diagnosis (run-follow-ups world :cap +matter-cap+ :type :e02-edge-matter
+                                                           :follow-up-function #'matter-follow-up)))
+                            (assert (= (getf diagnosis :terminal-checksum) 13183739136775532989))
+                            diagnosis))
+                         (t (error "Expected no argument or matter.")))))
+      (write report :pretty nil))
     (terpri)))
