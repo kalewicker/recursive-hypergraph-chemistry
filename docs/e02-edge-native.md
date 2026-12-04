@@ -35,3 +35,5 @@ These are spontaneous edge-choice differences relative to the original rule on t
 A plain scheduler replay independently reconstructed all 5,465 proposal records and the terminal checksum. Committing clones verified all 34 comparison branches. A repeat produced a byte-identical report, and both earlier checkpoint reports also reproduced byte for byte.
 
 Local evidence is in `runs/e02-edge-native-001/report.sexp`, with SHA-256 `8d900038012cd27a0ddc9409ae85b04e72d02caf01de793f120d06d85816d2b4`.
+
+The five confirmed contrasts were subsequently replayed against all nine installed encodings. [Authored repertoire comparison](e02-edge-authored-baseline.md)

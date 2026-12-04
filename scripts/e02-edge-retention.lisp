@@ -26,6 +26,14 @@
     (405695 1338595275470681841 11628869588517703926)
     (561198 4068737514704111905 17533513374244823207)))
 
+;; Native attempt, anchor, S2-BOND partner. The descendant chose (100 1) in all five.
+(defparameter *baseline-witnesses*
+  '((438327 (162 1) (97 1))
+    (450596 (175 1) (105 1))
+    (458820 (171 1) (105 1))
+    (475137 (170 1) (106 1))
+    (557220 (174 1) (101 1))))
+
 (defun checkpoint-checksum (world)
   (rhg.engine::snapshot-checksum (rhg.engine::snapshot-world world)))
 
@@ -40,15 +48,17 @@
                  (find anchor ends :key #'first :test #'equal))
         (first (find-if-not (lambda (end) (equal anchor (first end))) ends))))))
 
+(defun preview-edge (world payer actor anchor contacts replacement)
+  (multiple-value-bind (outcome event)
+      (rhg.probes::preview-flat-comparison world payer actor anchor contacts replacement)
+    (rhg.engine::charge-work :readouts (+ 1 (length (getf event :edge-effects))))
+    (list :outcome outcome :partner (port-zero-partner (rhg.engine::ref-identity anchor) event))))
+
 (defun compare-pair (world payer actor anchor contacts authored)
   (let ((replacement (rhg.probes::make-flat-comparison-carrier (carrier-at world actor) authored)))
     (unless replacement (return-from compare-pair (list :status :baseline-unavailable)))
-    (flet ((branch (replacement)
-             (multiple-value-bind (outcome event)
-                 (rhg.probes::preview-flat-comparison world payer actor anchor contacts replacement)
-               (rhg.engine::charge-work :readouts (+ 1 (length (getf event :edge-effects))))
-               (list :outcome outcome :partner (port-zero-partner (rhg.engine::ref-identity anchor) event)))))
-      (list :status :compared :authored (branch replacement) :descendant (branch nil)))))
+    (list :status :compared :authored (preview-edge world payer actor anchor contacts replacement)
+          :descendant (preview-edge world payer actor anchor contacts nil))))
 
 (defun response-class (pair expected-authored expected-descendant)
   (let ((authored (getf (getf pair :authored) :partner))
@@ -197,14 +207,17 @@
   (let ((body (carrier-at world (first (rhg.probes::resolve-path world (list *identity*) :errorp nil)))))
     (when body (rhg.engine::current-rule-signature world body))))
 
+(defun native-edge-partner (row actual event)
+  (when (eq actual :commit-ok)
+    (assert (and event (null (getf event :scope-path))
+                 (equal *identity* (subseq (getf event :actor) 0 2))
+                 (= (getf row :attempt) (getf event :attempt))
+                 (= (getf row :payer) (getf event :payer))
+                 (equal (getf row :anchor) (getf event :anchor))))
+    (port-zero-partner (getf row :anchor) event)))
+
 (defun record-native-proposal (row actual event)
-  (let* ((partner (when (eq actual :commit-ok)
-                    (assert (and event (null (getf event :scope-path))
-                                 (equal *identity* (subseq (getf event :actor) 0 2))
-                                 (= (getf row :attempt) (getf event :attempt))
-                                 (= (getf row :payer) (getf event :payer))
-                                 (equal (getf row :anchor) (getf event :anchor))))
-                    (port-zero-partner (getf row :anchor) event)))
+  (let* ((partner (native-edge-partner row actual event))
          (pair (getf row :pair))
          (descendant (getf pair :descendant))
          (authored-partner (getf (getf pair :authored) :partner)))
@@ -265,6 +278,87 @@
             :start-attempt (1+ (* 23 +stride+)) :terminal-attempt (* 35 +stride+) :terminal-checksum terminal
             :boundaries (nreverse boundaries) :rows (nreverse rows)))))
 
+(defun opening-catalog (world)
+  (let ((population
+          (loop for row across (rhg.engine::entity-table-rows (rhg.engine::world-vertices world))
+                when (and row (rhg.engine::vertex-carrier row))
+                  collect (let ((ref (rhg.engine::vertex-handle row)))
+                            (cons (coerce (rhg.engine:ribbon-bytes world ref) 'list)
+                                  (rhg.engine::ref-identity ref)))))
+        (catalog rhg.engine::*b1-catalog*))
+    (assert (equal (mapcar #'car catalog)
+                   '(:s1-flip :s2-bond :s3-break :s4-xfer :s5-encap :s6-release :s7-mutate :s8-splice :s9-retag)))
+    (assert (= 36 (length population)))
+    (let ((entries
+            (loop for (name . bytes) in catalog
+                  for encoding = (coerce bytes 'list)
+                  for placements = (loop for (physical . identity) in population
+                                         when (equal encoding physical) collect identity)
+                  do (assert (= 4 (length placements)))
+                  collect (list :name name :encoding encoding :placements placements))))
+      (assert (= 9 (length (remove-duplicates entries :test #'equal :key (lambda (entry) (getf entry :encoding))))))
+      entries)))
+
+(defun run-authored-baseline (world)
+  (let* ((catalog (opening-catalog world))
+         (meter (rhg.engine:make-work-meter +cap+))
+         (rows nil) (exhausted nil))
+    (assert (member *identity* (getf (second catalog) :placements) :test #'equal))
+    (rhg.engine:run-world world (* 3 +stride+))
+    (let ((signature (native-signature world)))
+      (assert (eql +digest+ (first signature)))
+      (labels ((sample (payer actor anchor contacts entry)
+                 (let ((result
+                         (if exhausted (list :status :unstarted)
+                             (handler-case
+                                 (rhg.engine:call-with-work-meter
+                                  meter
+                                  (lambda ()
+                                    (let ((replacement (rhg.probes::make-flat-comparison-carrier
+                                                        (carrier-at world actor) (getf entry :encoding))))
+                                      (if replacement
+                                          (list* :status :compared (preview-edge world payer actor anchor contacts replacement))
+                                          (list :status :baseline-unavailable)))))
+                               (rhg.engine:work-exhausted ()
+                                 (setf exhausted t)
+                                 (list :status :work-exhausted))))))
+                   (list* :name (getf entry :name) result))))
+        (loop for (attempt anchor-id s2-partner) in *baseline-witnesses*
+              do (rhg.engine:run-world world (1- attempt))
+                 (let ((checksum (checkpoint-checksum world)) (row nil) (actual nil) (event nil))
+                   (rhg.engine:call-with-lineage
+                    world
+                    (lambda ()
+                      (setf actual
+                            (rhg.engine:step-world
+                             world :observe-root-proposal
+                             (lambda (payer actor anchor contacts)
+                               (assert (and (= payer +payer+) (equal anchor-id (rhg.engine::ref-identity anchor))
+                                            (equal *identity* (rhg.engine::ref-identity actor))
+                                            (equal signature (native-signature world))))
+                               (multiple-value-bind (matter active) (rhg.engine:patch-balances world payer)
+                                 (assert (and (= matter 1) (>= active 4)))
+                                 (setf row (list :attempt attempt :opening-checksum checksum
+                                                 :anchor anchor-id :payer payer :matter matter :active active
+                                                 :matcher (rhg.engine::world-prng-state world) :contacts (length contacts)
+                                                 :cells (mapcar (lambda (entry) (sample payer actor anchor contacts entry))
+                                                                catalog))))))))
+                    :window 0 :emit (lambda (record) (setf event record)))
+                   (let* ((partner (native-edge-partner row actual event))
+                          (s2 (second (getf row :cells))))
+                     (assert (equal '(100 1) partner))
+                     (when (eq (getf s2 :status) :compared)
+                       (assert (and (eq (getf s2 :outcome) :would-commit) (equal (getf s2 :partner) s2-partner))))
+                     (push (append row (list :actual actual :native-partner partner)) rows)))))
+      (rhg.engine:run-world world (* 35 +stride+))
+      (rhg.engine:validate-world world)
+      (let ((terminal (checkpoint-checksum world)))
+        (assert (= terminal 13183739136775532989))
+        (list :type :e02-edge-authored-baseline :schema 1 :work-schema rhg.engine:+work-schema+ :seed +seed+
+              :identity *identity* :signature signature :catalog catalog :cap +cap+
+              :work (rhg.engine:work-meter-total meter) :exhausted exhausted :rows (nreverse rows)
+              :terminal-attempt (* 35 +stride+) :terminal-checksum terminal)))))
+
 (multiple-value-bind (config manifest)
     (rhg.config:read-config (merge-pathnames "configs/E02.sexp" *root*))
   (declare (ignore config))
@@ -279,6 +373,7 @@
                             (assert (= (getf diagnosis :terminal-checksum) 13183739136775532989))
                             diagnosis))
                          ((equal arguments '("native")) (run-native-window world))
-                         (t (error "Expected no argument, matter, or native.")))))
+                         ((equal arguments '("authored-baseline")) (run-authored-baseline world))
+                         (t (error "Expected no argument, matter, native, or authored-baseline.")))))
       (write report :pretty nil))
     (terpri)))
