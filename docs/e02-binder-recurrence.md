@@ -28,3 +28,5 @@ All four frozen arms passed the continuous event and boundary signature checks. 
 An independent lineage replay verified all 31 tracked events and all eight terminal checksums. In a separate positive control, the admission code recovered the known seed 102 event at attempt 483 and detected its two-copy extension at the follow-up deadline. The fresh-seed report reproduced byte for byte.
 
 Local evidence is in `runs/e02-binder-recurrence-001/report.sexp`, with SHA-256 `f06bfd9d6d7918b2eb2557a8e5d812b0a389768da9eb7d27741a961b7908088c`.
+
+The 29 early copies were subsequently screened for alternate executable routes to the same matching mechanism. [Copy screen results](e02-binder-copy-screen.md)
