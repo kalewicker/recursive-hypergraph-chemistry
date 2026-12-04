@@ -31,3 +31,5 @@ In these late contexts, one unit of matter enabled the rules to express differen
 All three treated and untreated pairs completed using 748,749 of 1,200,000 work units. Separate committing runs confirmed all 12 outcomes, the six added edges, and consumption of one matter unit in each successful branch. An uninstrumented replay matched the original trajectory checksum through epoch 35. Both the original and the new reports reproduced byte for byte.
 
 Local evidence is in `runs/e02-edge-matter-001/report.sexp`, with SHA-256 `50d78d53b5c156a543149d94c067174fc9ebfcb0b21ac68051a7be982405f8fc`.
+
+A subsequent census tracked edge choices after the retention deadline using the native resource balances and matcher draws. [Late native census](e02-edge-native.md)
