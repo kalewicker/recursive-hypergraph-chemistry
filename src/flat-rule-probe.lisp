@@ -233,14 +233,32 @@
       (setf (aref rows index) original))))
 
 (defun preview-flat-comparison (world payer actor anchor contacts replacement)
-  "Preview a replacement on the selected root proposal and restore its matcher seed."
+  "Preview the selected root proposal, optionally with a replacement, and restore its matcher seed."
   (let* ((prng (rhg.engine::world-prng world))
          (state (rhg.util:prng-state prng)))
     (unwind-protect
-         (call-with-flat-comparison-carrier
-          world (rhg.engine::ref-identity actor) replacement
-          (lambda () (preview-flat-attempt world payer actor anchor contacts)))
+         (if replacement
+             (call-with-flat-comparison-carrier
+              world (rhg.engine::ref-identity actor) replacement
+              (lambda () (preview-flat-attempt world payer actor anchor contacts)))
+             (preview-flat-attempt world payer actor anchor contacts))
       (setf (rhg.util:prng-state prng) state))))
+
+(defun flat-root-change (event)
+  "Describe paid root effects with carrier versions and syntax ancestry omitted."
+  (flet ((physical-vertex (row)
+           (when row
+             (list :ref (getf row :ref) :patch (getf row :patch)
+                   :state (getf row :state) :role (getf row :role)
+                   :carrier (not (null (getf row :ribbon-version)))))))
+    (when event
+      (let ((vertices
+              (loop for edit in (getf event :vertex-effects)
+                    for before = (physical-vertex (getf edit :before))
+                    for after = (physical-vertex (getf edit :after))
+                    unless (equal before after) collect (list before after))))
+        (list :vertices vertices :edges (getf event :edge-effects)
+              :pools (getf event :staged-pool-delta))))))
 
 (defun call-with-flat-contact-context (fork pair extras context run)
   (rhg.engine::charge-work :readouts 2)

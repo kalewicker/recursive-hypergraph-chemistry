@@ -28,3 +28,5 @@ Five of six nominated instances had the same executable signature at their origi
 Local evidence is in `runs/e02-retention-feasibility-002/result.sexp`, with SHA-256 `52e1d12401a4057dc9f2f2690f317adf9f04b859034829a72e928ea1fb3f4945`. The first output directory preserves a compile failure before any arm advanced. The corrected run used the entire original roster and horizon.
 
 A later flat-rule probe recovered an authored bit change. Whole-world cloning exceeded the native E02 work allowance. [Flat probe and work profile](e02-flat-probe.md)
+
+The six nominations were subsequently compared against their initialization encodings on sampled fee-funded native proposals. [Cohort exposure protocol and results](e02-cohort-exposure.md)

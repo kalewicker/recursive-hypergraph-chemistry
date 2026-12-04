@@ -584,6 +584,19 @@
       (assert (= 40 count))
       (assert (equal (rhg.engine::snapshot-world control) (rhg.engine::snapshot-world source))))))
 
+(defun test-flat-root-comparison-ignores-syntax-revision ()
+  (let* ((before '(:ref (1 1) :patch 0 :state 0 :role 0 :ribbon-version 2))
+         (edited '(:ref (1 1) :patch 0 :state 0 :role 0 :ribbon-version 3))
+         (edge '(:before nil :after (:ref (2 1) :payer 0 :endpoints (((1 1) 0) ((3 1) 0)))))
+         (pure-code (list :vertex-effects (list (list :before before :after edited))
+                          :edge-effects nil :staged-pool-delta '(:matter 0 :active -1 :spent 1)))
+         (root-write (list* :edge-effects (list edge) pure-code))
+         (extra-cost (list* :staged-pool-delta '(:matter 0 :active -2 :spent 2) pure-code)))
+    (assert (null (getf (rhg.probes::flat-root-change pure-code) :vertices)))
+    (assert (equal (list edge) (getf (rhg.probes::flat-root-change root-write) :edges)))
+    (assert (not (equal (rhg.probes::flat-root-change pure-code)
+                        (rhg.probes::flat-root-change extra-cost))))))
+
 (defun run-probe-tests ()
   (dolist (test '(test-probe-forks-and-matched-interventions test-f18-relay-calibration
                   test-probe-panel-admission test-probe-shuffle-and-ablation-invariants
@@ -598,7 +611,8 @@
                   test-flat-rule-endpoint-intervention
                   test-flat-rule-authored-comparison-conserves-matter
                   test-flat-rule-restricted-contact-context
-                  test-native-proposal-preview-preserves-trajectory))
+                  test-native-proposal-preview-preserves-trajectory
+                  test-flat-root-comparison-ignores-syntax-revision))
     (funcall test)
     (format t "~A passed.~%" test))
-  (format t "M7 probe calibration: 21 checks passed.~%"))
+  (format t "M7 probe calibration: 22 checks passed.~%"))
