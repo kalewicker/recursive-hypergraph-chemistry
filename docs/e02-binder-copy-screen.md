@@ -28,3 +28,5 @@ Every selector had degree one in the replay. The copy instruction therefore took
 Independent replays verified all 29 donor slices, the closing chains, and the paid cost of four matter units and seven active tokens per attempt, including the attempt fee. All four editable trajectories reproduced their terminal checksums. The screen report reproduced byte for byte. No outcome here measures partner choice on the fresh seeds.
 
 Local evidence is in `runs/e02-binder-copy-screen-001/report.sexp`, with SHA-256 `9218da7a76805286527b39bfff4dab23fafc0ebc668046976cd337e3310e729b`.
+
+A paired edge-deletion test checked whether all seven `(2 6)` copies could produce a shorter, executable chain. [Selector edge-removal results](e02-selector-edge-removal.md)
