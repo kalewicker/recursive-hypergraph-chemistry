@@ -86,7 +86,8 @@
                                 collect (list (rhg.engine::ref-identity vertex) (rhg.engine::endpoint-port end)
                                               (rhg.engine::vertex-state member) (rhg.engine::vertex-role member)))))))
 
-(defun flat-rule-cell (fork identity seed arm attempt &key (anchor-identity nil assigned-p) record-state-refs)
+(defun flat-rule-cell (fork identity seed arm attempt
+                       &key (anchor-identity nil assigned-p) record-state-refs contact-roster)
   (let* ((actor (first (resolve-path fork (list identity))))
          (row (rhg.engine::vertex-at fork actor))
          (payer (rhg.engine::vertex-patch row))
@@ -94,11 +95,20 @@
          (head (rhg.engine::ribbon-head carrier 0))
          (rows (rhg.engine::entity-table-rows
                 (rhg.engine::scope-vertices (rhg.engine::carrier-scope carrier))))
-         (contacts (aref (rhg.engine::schedule-candidates (rhg.engine::ensure-schedule fork)) payer))
+         (scheduled (aref (rhg.engine::schedule-candidates (rhg.engine::ensure-schedule fork)) payer))
+         (contacts (if contact-roster
+                       (progn
+                         (rhg.engine::charge-work :readouts (length scheduled))
+                         (remove-if-not (lambda (ref)
+                                          (member (rhg.engine::ref-identity ref) contact-roster :test #'equal))
+                                        scheduled))
+                       scheduled))
          (eligible (flat-primitive-anchors fork payer contacts))
          (anchor (if assigned-p
                      (find anchor-identity eligible :test #'equal :key #'rhg.engine::ref-identity)
                      (draw-flat-anchor eligible seed))))
+    (when (and contact-roster (/= (length contacts) (length contact-roster)))
+      (return-from flat-rule-cell (list :status :contact-unavailable)))
     (unless anchor
       (return-from flat-rule-cell
         (if assigned-p
@@ -124,6 +134,8 @@
                              :outcome outcome :effects (flat-rule-effects event)
                              :syntax-edits (length (getf event :structural-ancestry)))
                        context
+                       (when contact-roster
+                         (list :contacts (mapcar #'rhg.engine::ref-identity contacts)))
                        (when record-state-refs
                          (list :state-changed-refs
                                (loop for edit in (getf event :vertex-effects)
@@ -220,8 +232,40 @@
            (funcall run))
       (setf (aref rows index) original))))
 
+(defun call-with-flat-contact-context (fork pair extras context run)
+  (rhg.engine::charge-work :readouts 2)
+  (destructuring-bind (first-id second-id) extras
+    (let* ((first-row (flat-primitive-row fork first-id))
+           (second-row (flat-primitive-row fork second-id)))
+      (unless (and first-row second-row
+                   (= (rhg.engine::vertex-patch first-row)
+                      (rhg.engine::vertex-patch second-row)
+                      (rhg.engine::vertex-patch (flat-primitive-row fork (first pair))))
+                   (zerop (rhg.engine::vertex-role first-row))
+                   (zerop (rhg.engine::vertex-role second-row)))
+        (return-from call-with-flat-contact-context (list :status :extra-primitive-unavailable)))
+      (let* ((rows (rhg.engine::entity-table-rows (rhg.engine::world-vertices fork)))
+             (first-ref (rhg.engine::vertex-handle first-row))
+             (second-ref (rhg.engine::vertex-handle second-row))
+             (first-index (rhg.engine:handle-id first-ref))
+             (second-index (rhg.engine:handle-id second-ref))
+             (first-bit (if (eq context :two-zero) 0 1))
+             (roster (append pair (ecase context
+                                    (:endpoints nil) (:one-extra (list first-id))
+                                    ((:two-zero :two-with-one) extras)))))
+        (rhg.engine::charge-work :edits 2)
+        (unwind-protect
+             (progn
+               (setf (aref rows first-index)
+                     (rhg.engine::make-vertex first-ref (rhg.engine::vertex-patch first-row) first-bit)
+                     (aref rows second-index)
+                     (rhg.engine::make-vertex second-ref (rhg.engine::vertex-patch second-row) 0))
+               (append (funcall run roster) (list :extra-bits (list first-bit 0))))
+          (setf (aref rows first-index) first-row
+                (aref rows second-index) second-row))))))
+
 (defun flat-endpoint-cell (fork identity seed arm anchor-identity partner-identity bits
-                          &optional reversion comparison-carrier)
+                          &optional reversion comparison-carrier extras context)
   (rhg.engine::charge-work :readouts 3)
   (let* ((anchor (flat-primitive-row fork anchor-identity))
          (partner (flat-primitive-row fork partner-identity))
@@ -247,13 +291,20 @@
                    (aref rows partner-index)
                    (rhg.engine::make-vertex partner-ref (rhg.engine::vertex-patch partner) (second bits)
                                             (rhg.engine::vertex-role partner)))
-             (flet ((preview ()
+             (flet ((preview (&optional contact-roster)
                       (flat-rule-cell fork identity seed (if (or reversion comparison-carrier) :sham arm)
                                       #'preview-flat-attempt
-                                      :anchor-identity anchor-identity :record-state-refs t)))
+                                      :anchor-identity anchor-identity :record-state-refs t
+                                      :contact-roster contact-roster)))
                (cond (reversion (call-with-flat-ribbon-reversion fork identity arm reversion #'preview))
                      (comparison-carrier
-                      (call-with-flat-comparison-carrier fork identity comparison-carrier #'preview))
+                      (call-with-flat-comparison-carrier
+                       fork identity comparison-carrier
+                       (lambda ()
+                         (if context
+                             (call-with-flat-contact-context fork (list anchor-identity partner-identity)
+                                                             extras context #'preview)
+                             (preview)))))
                      (t (preview)))))
         (setf (aref rows anchor-index) anchor
               (aref rows partner-index) partner)))))
@@ -274,7 +325,8 @@
           :recycled recycled :trial-active (+ active recycled) :trial-spent (- spent recycled))))
 
 (defun run-flat-rule-panel (source identity seeds budget setup-limit cell-limit emit
-                            &key preview active-floor anchor-roster partner-identity ribbon-reversion authored-bytes)
+                            &key preview active-floor anchor-roster partner-identity ribbon-reversion authored-bytes
+                              context-extras)
   "Reserve paired flat-world probes. PREVIEW stages each reaction on one restored world."
   (validate-probe-seeds seeds)
   (check-type setup-limit (integer 1))
@@ -302,13 +354,22 @@
                  (<= 1 (length authored-bytes) rhg.engine::+patch-cap+)
                  (every (lambda (byte) (typep byte '(unsigned-byte 7))) authored-bytes))
       (error "An authored comparison requires an endpoint pair and valid ribbon bytes.")))
+  (when context-extras
+    (unless (and authored-bytes (= 2 (length context-extras))
+                 (every (lambda (identity) (rhg.engine::checkpoint-identity-p identity nil)) context-extras)
+                 (not (equal (first context-extras) (second context-extras)))
+                 (not (member partner-identity context-extras :test #'equal))
+                 (notany (lambda (entry) (member (cdr entry) context-extras :test #'equal)) anchor-roster))
+      (error "A contact-context panel requires two distinct extra primitives outside its endpoints.")))
   (unless (and (eq :strict (rhg.engine:world-decoder-mode source))
                (not (rhg.engine:world-hierarchy-p source))
                (not (rhg.engine:world-interfaces-p source))
                (not (rhg.engine:world-calls-p source)))
     (error "The flat-rule panel requires a strict flat world without interfaces or calls."))
-  (let* ((conditions (cond ((or ribbon-reversion authored-bytes) '((0 0) (0 1)))
-                           (partner-identity '((0 0) (0 1) (1 0) (1 1)))
+  (let* ((conditions (cond (context-extras '((:endpoints 0 1) (:one-extra 0 1)
+                                             (:two-zero 0 1) (:two-with-one 0 1)))
+                           ((or ribbon-reversion authored-bytes) '((nil 0 0) (nil 0 1)))
+                           (partner-identity '((nil 0 0) (nil 0 1) (nil 1 0) (nil 1 1)))
                            (t '(nil))))
          (arms (cond (ribbon-reversion '(:sham :ancestral))
                      (authored-bytes '(:sham :authored))
@@ -371,7 +432,8 @@
                                    (list :status :complete))))))))))
                (dolist (seed seeds)
                  (let ((anchor (cdr (assoc seed assigned))))
-                   (dolist (bits conditions)
+                   (dolist (condition conditions)
+                    (let ((context (car condition)) (bits (cdr condition)))
                      (dolist (arm arms)
                        (let ((row
                                (if image
@@ -379,7 +441,8 @@
                                      (lambda ()
                                        (cond (bits (flat-endpoint-cell fork identity seed arm anchor partner-identity
                                                                        bits ribbon-reversion
-                                                                       (cdr (assoc arm comparison))))
+                                                                       (cdr (assoc arm comparison))
+                                                                       context-extras context))
                                              (anchor-roster
                                               (flat-rule-cell fork identity seed arm #'preview-flat-attempt
                                                               :anchor-identity anchor))
@@ -392,7 +455,8 @@
                          (funcall emit (append (list :seed seed :arm arm) opening row
                                                (when (and assigned (not (member :anchor row)))
                                                  (list :anchor anchor))
-                                               (when bits (list :partner partner-identity :endpoint-bits bits)))))))))
+                                               (when bits (list :partner partner-identity :endpoint-bits bits))
+                                               (when context (list :context context :extra-primitives context-extras))))))))))
                (append (list :status (if (= planned complete) :complete :indeterminate)
                              :setup (getf setup :status) :planned planned :complete complete
                              :work used :reservation reserved :available available)

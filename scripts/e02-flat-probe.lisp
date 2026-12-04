@@ -23,6 +23,7 @@
 (defconstant +reversion-seed+ 712)
 (defconstant +reversion-edit-attempt+ 814)
 (defconstant +authored-comparison-seed+ 713)
+(defconstant +contact-comparison-seed+ 714)
 
 (defun shared-probe-budget ()
   (rhg.probes:make-probe-budget (* 4 +paired-cap+)))
@@ -163,8 +164,22 @@
               :derived-bytes (coerce after 'list) :reversion (list cursor (aref after cursor)
                                                                (aref before cursor)))))))
 
-(defun collect-encoding-panel (world identity budget history authored)
-  (let* ((seed (if authored +authored-comparison-seed+ +reversion-seed+))
+(defun select-contact-extras (world identity)
+  (let* ((ref (first (rhg.probes::resolve-path world (list identity))))
+         (patch (rhg.engine::vertex-patch (rhg.engine::vertex-at world ref))))
+    (loop for row across (rhg.engine::entity-table-rows (rhg.engine::world-vertices world))
+          for candidate = (when row (rhg.engine::ref-identity (rhg.engine::vertex-handle row)))
+          when (and row (= patch (rhg.engine::vertex-patch row))
+                    (null (rhg.engine::vertex-carrier row)) (zerop (rhg.engine::vertex-role row))
+                    (not (member candidate (list *endpoint-anchor* *endpoint-partner*) :test #'equal)))
+            collect candidate into extras
+          when (= 2 (length extras)) return extras
+          finally (return extras))))
+
+(defun collect-encoding-panel (world identity budget history authored &optional context-extras)
+  (let* ((seed (cond (context-extras +contact-comparison-seed+)
+                     (authored +authored-comparison-seed+)
+                     (t +reversion-seed+)))
          (rows nil)
          (result (rhg.probes:run-flat-rule-panel
                   world identity (list seed) budget 166000 1000
@@ -172,26 +187,31 @@
                   :anchor-roster (list (cons seed *endpoint-anchor*))
                   :partner-identity *endpoint-partner*
                   :ribbon-reversion (unless authored (getf history :reversion))
-                  :authored-bytes (when authored (getf history :authored-bytes)))))
+                  :authored-bytes (when authored (getf history :authored-bytes))
+                  :context-extras context-extras)))
     (append result (list :remaining (rhg.probes:probe-work-remaining budget) :rows (nreverse rows)))))
 
-(defun encoding-native-follow-up (world identity &optional authored)
+(defun encoding-native-follow-up (world identity &optional authored contexts)
   (unless (and (equal identity '(265 1)) (= 1 (rhg.engine:world-upkeep-epoch world)))
     (error "The native candidate does not match the registered encoding panel."))
   (let* ((history (trace-reversion-edit identity))
          (derived (getf history :derived-bytes))
          (ref (first (rhg.probes::resolve-path world (list identity))))
-         (budget (shared-probe-budget)))
+         (budget (shared-probe-budget))
+         (extras (when contexts (select-contact-extras world identity)))
+         (planned (if contexts 8 4)))
     (unless (equal derived (coerce (rhg.engine:ribbon-bytes world ref) 'list))
       (error "The detection encoding differs from the verified descendant."))
-    (let* ((detection (collect-encoding-panel world identity budget history authored))
+    (when (and contexts (/= 2 (length extras)))
+      (return-from encoding-native-follow-up (list :status :extra-roster-unavailable :planned 16 :complete 0)))
+    (let* ((detection (collect-encoding-panel world identity budget history authored extras))
            (loss (follow-candidate-signature world identity 21)))
       (list :history history :due-epoch 21 :terminal-attempt (rhg.engine:world-attempt-clock world)
             :first-absence loss :detection detection
-            :follow-up (cond (loss (list :status :candidate-absent :planned 4 :complete 0 :work 0))
+            :follow-up (cond (loss (list :status :candidate-absent :planned planned :complete 0 :work 0))
                              ((not (equal derived (coerce (rhg.engine:ribbon-bytes world ref) 'list)))
-                              (list :status :encoding-changed :planned 4 :complete 0 :work 0))
-                             (t (collect-encoding-panel world identity budget history authored)))
+                              (list :status :encoding-changed :planned planned :complete 0 :work 0))
+                             (t (collect-encoding-panel world identity budget history authored extras)))
             :remaining (rhg.probes:probe-work-remaining budget)))))
 
 (defun profile-native-checkpoint (world identity)
@@ -249,6 +269,12 @@
                         :seed +authored-comparison-seed+ :anchor *endpoint-anchor* :partner *endpoint-partner*
                         :native (first-native-candidate
                                  (lambda (world identity) (encoding-native-follow-up world identity t)))))
-                 (t (error "Expected no arguments, profile, preview, funded, fixed-anchors, endpoint-bits, ancestral, or authored.")))
+                 ((equal arguments '("contact-context"))
+                  (list :schema 1 :work-schema rhg.engine:+work-schema+ :cap +paired-cap+
+                        :method :funded-contact-context :active-floor +funded-floor+
+                        :seed +contact-comparison-seed+ :anchor *endpoint-anchor* :partner *endpoint-partner*
+                        :native (first-native-candidate
+                                 (lambda (world identity) (encoding-native-follow-up world identity t t)))))
+                 (t (error "Expected no arguments, profile, preview, funded, fixed-anchors, endpoint-bits, ancestral, authored, or contact-context.")))
            :pretty nil))
   (terpri))

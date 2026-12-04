@@ -532,6 +532,33 @@
        (assert (rhg.engine:validate-world world))))
     (assert (equal opening (rhg.engine::snapshot-world world)))))
 
+(defun test-flat-rule-restricted-contact-context ()
+  (let* ((world (rhg.engine:make-flat-world :width 1 :height 1 :reserves '((0 64 100 0))))
+         (actor (rhg.engine:install-ribbon world 0
+                  (rhg.engine::token-vector 1 66 3 66 6 37 44 38 44 16 37)))
+         (identity (rhg.engine::ref-identity actor))
+         (atoms (loop repeat 4 collect
+                      (rhg.probes::fixture-edit world nil (lambda (tx) (rhg.engine:tx-new-atom tx 0)))))
+         (ids (mapcar #'rhg.engine::ref-identity atoms))
+         (rows nil))
+    (rhg.probes::fixture-edit world nil
+     (lambda (tx) (rhg.engine:tx-add-edge tx (list (first atoms) 0) (list (second atoms) 0))))
+    (let* ((opening (rhg.engine::snapshot-world world))
+           (panel (rhg.probes:run-flat-rule-panel
+                   world identity '(714) (rhg.probes:make-probe-budget 200000) 18000 1000
+                   (lambda (row) (push row rows)) :preview t
+                   :anchor-roster (list (cons 714 (first ids))) :partner-identity (second ids)
+                   :authored-bytes (coerce rhg.engine::*s1-flip* 'list) :context-extras (cddr ids))))
+      (assert (= 8 (getf panel :complete) (length rows)))
+      (dolist (row rows)
+        (let* ((context (getf row :context))
+               (hit (or (eq :authored (getf row :arm)) (eq :two-with-one context)))
+               (count (ecase context (:endpoints 2) (:one-extra 3) ((:two-zero :two-with-one) 4))))
+          (assert (equal (subseq ids 0 count) (getf row :contacts)))
+          (assert (eq (if hit :would-commit :no-match) (getf row :outcome)))
+          (assert (equal (when hit (list (first ids))) (getf row :state-changed-refs)))))
+      (assert (equal opening (rhg.engine::snapshot-world world))))))
+
 (defun run-probe-tests ()
   (dolist (test '(test-probe-forks-and-matched-interventions test-f18-relay-calibration
                   test-probe-panel-admission test-probe-shuffle-and-ablation-invariants
@@ -544,7 +571,8 @@
                   test-flat-rule-funding-is-matched-and-private
                   test-flat-rule-anchor-roster-preserves-generations
                   test-flat-rule-endpoint-intervention
-                  test-flat-rule-authored-comparison-conserves-matter))
+                  test-flat-rule-authored-comparison-conserves-matter
+                  test-flat-rule-restricted-contact-context))
     (funcall test)
     (format t "~A passed.~%" test))
-  (format t "M7 probe calibration: 19 checks passed.~%"))
+  (format t "M7 probe calibration: 20 checks passed.~%"))

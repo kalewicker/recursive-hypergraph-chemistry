@@ -139,3 +139,28 @@ All eight trials completed for 325,851 work, leaving 22,802 of the paired cap. A
 The edit at attempt 814 changed the response relative to the immediate predecessor. On this panel, version 17 reproduced the original authored response. The staged readouts provide no evidence of behavioral novelty on these inputs.
 
 The authored report and the earlier funded, fixed-anchor, endpoint-bit, and immediate-ancestor reports reproduced byte for byte. Local evidence is in `runs/e02-flat-authored-001/report.sexp`, SHA-256 `ca8dd2280283f215a1629f01e1ddd4553d5742b02e829cf4c0bbc670220688c1`.
+
+## Restricted matcher contacts
+
+The descendant adds two distinct primitive binders to the authored rule, including a role-zero primitive in state 1. Test the same endpoint pair at epochs 1 and 21 with anchor bit 0 and partner bit 1. Use matcher seed 714 and the same authored and rebuilt descendant arms. At detection, register the first two role-zero primitives by slot in the actor's patch outside the endpoint pair. Keep their generations fixed for follow-up and record an unavailable target without substitution.
+
+Give the matcher four contact lists in normal scheduler order. The endpoints-only list includes the anchor and its port-0 partner. The one-extra list adds one state-1 primitive. The two-zero list adds both extra primitives in state 0. The two-with-one list includes both with bits 1 and 0. All other vertices and incidences stay live on the private copy. The registered prediction is that the authored encoding flips the anchor in every condition, while the descendant flips it only with two extras including a state-1 primitive.
+
+Keep all 16 trials. Reserve 166,000 setup work and 1,000 per trial at each checkpoint under the existing 348,653-work cap. Keep the 65-active-token floor. This intervention measures execution under prescribed contact lists.
+
+```sh
+sbcl --noinform --script scripts/e02-flat-probe.lisp contact-context
+```
+
+All 16 trials completed for 326,165 work, leaving 22,488. The registered extras were slots 32 and 33, both generation 1. The same results held at epochs 1 and 21.
+
+| Matcher contacts | Authored | Descendant |
+| --- | --- | --- |
+| Endpoints only | Anchor flip | No match |
+| Endpoints and one state-1 extra | Anchor flip | No match |
+| Endpoints and two state-0 extras | Anchor flip | No match |
+| Endpoints and two extras in states 1 and 0 | Anchor flip | Anchor flip |
+
+The descendant has a narrower match domain under these prescribed inputs. One extra in state 1 fails the distinct-primitive requirement. Two extras in state 0 fail the state-1 requirement. The assay establishes a persistent difference from the authored response on this registered input set. Natural exposure to such restricted contact lists and population-level effects remain unmeasured.
+
+Committing clones agreed with all 16 trials and used the recorded contact lists in scheduler order. The new and earlier reports reproduced byte for byte. Local evidence is in `runs/e02-flat-contact-context-001/report.sexp`, SHA-256 `994230c0b82deea3b09281acb43f0e8d89d24d9d578c255824bed9308e9afbab`.
