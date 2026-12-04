@@ -30,3 +30,5 @@ The later slot-284 nomination produced different root edge effects on three samp
 An independent pass replayed the 127 pairs with committing attempts on cloned worlds and reproduced both terminal checksums with an uninstrumented scheduler. The report reproduced byte for byte. The previous single-nomination census also reproduced byte for byte after the shared preview change.
 
 Local evidence is in `runs/e02-cohort-exposure-001/report.sexp`, with SHA-256 `75d022847251ba08237ab6daa1035b906cb5ebb432fdaa1817b5ba24a82b1c2f`.
+
+All three joint-commit edge contrasts were replayed 20 upkeep epochs after their original proposals. [Edge response follow-up](e02-edge-retention.md)
