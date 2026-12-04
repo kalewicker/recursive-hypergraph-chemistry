@@ -39,3 +39,5 @@ All 85 input-by-encoding comparisons completed, using 111,910 of 347,170 work un
 Local evidence is in `runs/e02-edge-origin-001/report.sexp`, with SHA-256 `9248abc3132a2b087aaed5415dbe57910ec3ccb81217af46ce46aadaeaa34859`.
 
 The complete match counts distinguish the effect of binder restrictions from the concentration caused by the search budget. [Match counts by partner](e02-edge-match-projection.md)
+
+A four-seed follow-up tracked recurrence of the original binder insertion on the authored `S2-BOND` carriers. [Fresh-seed recurrence](e02-binder-recurrence.md)
