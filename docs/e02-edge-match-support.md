@@ -24,3 +24,5 @@ sbcl --noinform --script scripts/e02-edge-retention.lisp match-support
 All 50 input-by-rule cells completed. The assay verified 160 selectable matches and 30 deterministic outcomes using 89,540 of 347,170 work units. Separate committing replays verified all 190 outcomes, and a plain scheduler replay reproduced the epoch 35 terminal checksum. Both the support report and the earlier single-draw report reproduced byte for byte.
 
 Local evidence is in `runs/e02-edge-match-support-001/report.sexp`, with SHA-256 `41d02705511eff70d4d2c63ef0062ea8609dc8d69ab5345ebdc3e6ecf09d61af`.
+
+A later census enumerated all selectable matches on every jointly funded proposal from epochs 36 through 47. [Forward-window results](e02-edge-forward-window.md)

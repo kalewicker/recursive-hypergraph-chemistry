@@ -228,20 +228,24 @@
     (append row (list :actual actual :native-partner partner
                       :contrast (and partner authored-partner (not (equal partner authored-partner)))))))
 
-(defun run-native-window (world)
+(defun run-native-window (world &key (opening-epoch 23) (terminal-epoch 35)
+                                   (comparison #'compare-pair) (type :e02-edge-native))
   (let* ((actor (first (rhg.probes::resolve-path world (list *identity*))))
          (authored (coerce (rhg.engine:ribbon-bytes world actor) 'list))
          (meter (rhg.engine:make-work-meter +cap+))
+         (start (1+ (* opening-epoch +stride+)))
+         (end (* terminal-epoch +stride+))
          (signature nil) (boundaries nil) (rows nil) (row nil) (event nil) (exhausted nil))
     (rhg.engine:run-world world (* 3 +stride+))
     (setf signature (native-signature world))
     (assert (eql +digest+ (first signature)))
-    (rhg.engine:run-world world (* 23 +stride+))
+    (rhg.engine:run-world world (1- start))
     (labels ((boundary ()
                (let ((epoch (rhg.engine:world-upkeep-epoch world)))
                  (push (list epoch (equal signature (native-signature world))) boundaries)
-                 (when (= epoch 24)
-                   (assert (= (checkpoint-checksum world) 6490699989516639969)))))
+                 (case epoch
+                   (24 (assert (= (checkpoint-checksum world) 6490699989516639969)))
+                   (35 (assert (= (checkpoint-checksum world) 13183739136775532989))))))
              (observe (payer selected anchor contacts)
                (when (equal *identity* (rhg.engine::ref-identity selected))
                  (multiple-value-bind (matter active) (rhg.engine:patch-balances world payer)
@@ -252,7 +256,7 @@
                                   (if exhausted (list :status :unstarted)
                                       (handler-case
                                           (rhg.engine:call-with-work-meter
-                                           meter (lambda () (compare-pair world payer selected anchor contacts authored)))
+                                           meter (lambda () (funcall comparison world payer selected anchor contacts authored)))
                                         (rhg.engine:work-exhausted ()
                                           (setf exhausted t)
                                           (list :status :work-exhausted)))))))
@@ -263,20 +267,18 @@
       (rhg.engine:call-with-lineage
        world
        (lambda ()
-         (loop for attempt from (1+ (* 23 +stride+)) to (* 35 +stride+)
+         (loop for attempt from start to end
                do (setf row nil event nil)
                   (let ((actual (rhg.engine:step-world world :observe-root-proposal #'observe)))
                     (when row (push (record-native-proposal row actual event) rows)))
                   (when (zerop (mod attempt +stride+)) (boundary))))
        :window 0 :emit (lambda (record) (setf event record))))
     (rhg.engine:validate-world world)
-    (let ((terminal (checkpoint-checksum world)))
-      (assert (= terminal 13183739136775532989))
-      (list :type :e02-edge-native :schema 1 :work-schema rhg.engine:+work-schema+ :seed +seed+
-            :identity *identity* :signature signature :authored authored :cap +cap+
-            :work (rhg.engine:work-meter-total meter) :exhausted exhausted
-            :start-attempt (1+ (* 23 +stride+)) :terminal-attempt (* 35 +stride+) :terminal-checksum terminal
-            :boundaries (nreverse boundaries) :rows (nreverse rows)))))
+    (list :type type :schema 1 :work-schema rhg.engine:+work-schema+ :seed +seed+
+          :identity *identity* :signature signature :authored authored :cap +cap+
+          :work (rhg.engine:work-meter-total meter) :exhausted exhausted
+          :start-attempt start :terminal-attempt end :terminal-checksum (checkpoint-checksum world)
+          :boundaries (nreverse boundaries) :rows (nreverse rows))))
 
 (defun opening-catalog (world)
   (let ((population
@@ -351,6 +353,24 @@
 
 (defun support-native-choice (cell)
   (nth (or (getf cell :native-index) 0) (getf cell :choices)))
+
+(defun partner-probability (cell partner)
+  (let ((choices (getf cell :choices)))
+    (when (and choices (notany (lambda (choice) (eq (getf choice :outcome) :unwitnessed)) choices))
+      (/ (count partner choices :test #'equal :key (lambda (choice) (getf choice :partner)))
+         (length choices)))))
+
+(defun compare-native-support (world payer actor anchor contacts bytes)
+  (let ((replacement (rhg.probes::make-flat-comparison-carrier (carrier-at world actor) bytes)))
+    (unless replacement (return-from compare-native-support (list :status :baseline-unavailable)))
+    (let* ((authored (preview-match-support world payer actor anchor contacts replacement))
+           (descendant (preview-match-support world payer actor anchor contacts nil))
+           (authored-p (partner-probability authored '(100 1)))
+           (descendant-p (partner-probability descendant '(100 1))))
+      (list :status (if (and authored-p descendant-p) :compared :incomplete)
+            :authored (support-native-choice authored) :descendant (support-native-choice descendant)
+            :target-probability (list :authored authored-p :descendant descendant-p)
+            :support (list :authored authored :descendant descendant)))))
 
 (defun run-authored-baseline (world &key match-support)
   (let* ((catalog (opening-catalog world))
@@ -440,6 +460,10 @@
                          ((equal arguments '("native")) (run-native-window world))
                          ((equal arguments '("authored-baseline")) (run-authored-baseline world))
                          ((equal arguments '("match-support")) (run-authored-baseline world :match-support t))
-                         (t (error "Expected no argument, matter, native, authored-baseline, or match-support.")))))
+                         ((equal arguments '("forward-window"))
+                          (assert (not (rhg.engine::world-calls-p world)))
+                          (run-native-window world :opening-epoch 35 :terminal-epoch 47
+                                                   :comparison #'compare-native-support :type :e02-edge-forward-window))
+                         (t (error "Expected no argument, matter, native, authored-baseline, match-support, or forward-window.")))))
       (write report :pretty nil))
     (terpri)))
