@@ -26,3 +26,5 @@ The native scheduler committed seven edges to `(100 1)` across the 5,412 proposa
 The comparisons used 30,462 of 347,170 work units. Separate committing replays verified all 132 outcomes. A plain scheduler replay reconstructed all 5,412 proposals and matched the epoch 47 terminal checksum `4293960817138223096`. The new report and the earlier native and match-support reports reproduced byte for byte.
 
 Local evidence is in `runs/e02-edge-forward-window-001/report.sexp`, with SHA-256 `84f6410b28fea2d93f41fd336d3d90583a8e9427f3c7b1ab4cc1883aaa862a91`.
+
+The same 17 eligible contexts were used to test the two historical copy events and the role of the added binders. [Origin assay](e02-edge-origin.md)
