@@ -229,10 +229,10 @@
                       :contrast (and partner authored-partner (not (equal partner authored-partner)))))))
 
 (defun run-native-window (world &key (opening-epoch 23) (terminal-epoch 35)
-                                   (comparison #'compare-pair) (type :e02-edge-native))
+                                   (comparison #'compare-pair) (type :e02-edge-native) (cap +cap+))
   (let* ((actor (first (rhg.probes::resolve-path world (list *identity*))))
          (authored (coerce (rhg.engine:ribbon-bytes world actor) 'list))
-         (meter (rhg.engine:make-work-meter +cap+))
+         (meter (rhg.engine:make-work-meter cap))
          (start (1+ (* opening-epoch +stride+)))
          (end (* terminal-epoch +stride+))
          (signature nil) (boundaries nil) (rows nil) (row nil) (event nil) (exhausted nil))
@@ -275,7 +275,7 @@
        :window 0 :emit (lambda (record) (setf event record))))
     (rhg.engine:validate-world world)
     (list :type type :schema 1 :work-schema rhg.engine:+work-schema+ :seed +seed+
-          :identity *identity* :signature signature :authored authored :cap +cap+
+          :identity *identity* :signature signature :authored authored :cap cap
           :work (rhg.engine:work-meter-total meter) :exhausted exhausted
           :start-attempt start :terminal-attempt end :terminal-checksum (checkpoint-checksum world)
           :boundaries (nreverse boundaries) :rows (nreverse rows))))
@@ -301,22 +301,28 @@
       (assert (= 9 (length (remove-duplicates entries :test #'equal :key (lambda (entry) (getf entry :encoding))))))
       entries)))
 
-(defun collect-edge-matches (world payer actor anchor contacts)
+(defun call-with-edge-transaction (world payer actor anchor function)
   (let* ((pool (aref (rhg.engine::world-patches world) payer))
          (active (rhg.engine::patch-active pool))
          (spent (rhg.engine::patch-spent pool)))
     (multiple-value-bind (tx status) (rhg.engine:begin-tx world payer :actor actor :anchor anchor)
-      (unless tx (return-from collect-edge-matches (values nil status 0)))
+      (unless tx (return-from call-with-edge-transaction (values nil status 0)))
       (unwind-protect
-           (let ((program (rhg.engine::executable-program world (rhg.engine::vertex-at world actor) nil))
-                 (overlay (rhg.engine::active-overlay tx)))
-             (if program
-                 (rhg.engine::collect-matches world payer program actor anchor contacts
-                                              :fuel (rhg.engine::tx-overlay-match-left overlay) :overlay overlay)
-                 (values nil :invalid-carrier 0)))
+           (funcall function tx)
         (rhg.engine:abort-tx tx)
         (setf (rhg.engine::patch-active pool) active
               (rhg.engine::patch-spent pool) spent)))))
+
+(defun collect-edge-matches (world payer actor anchor contacts &key fuel (limit 8))
+  (call-with-edge-transaction
+   world payer actor anchor
+   (lambda (tx)
+     (let ((program (rhg.engine::executable-program world (rhg.engine::vertex-at world actor) nil))
+           (overlay (rhg.engine::active-overlay tx)))
+       (if program
+           (rhg.engine::collect-matches world payer program actor anchor contacts :overlay overlay
+                                        :fuel (or fuel (rhg.engine::tx-overlay-match-left overlay)) :limit limit)
+           (values nil :invalid-carrier 0))))))
 
 (defun match-witness-states (count native-state)
   (let ((states (make-array count :initial-element nil)))
@@ -437,6 +443,133 @@
       (assert (= 17 (count-if (lambda (row) (getf row :pair)) (getf report :rows))))
       (append report (list :copy-history (list first-copy second-copy))))))
 
+(defun summarize-edge-partners (groups checks status partner-status)
+  (let* ((rows (loop for (partner . count) in groups
+                     collect (list :partner (rhg.engine::ref-identity partner) :count count
+                                   :status (gethash partner partner-status))))
+         (total (loop for row in rows sum (getf row :count)))
+         (legal (remove-if-not (lambda (row) (eq (getf row :status) :staged)) rows))
+         (hit (find '(100 1) legal :test #'equal :key (lambda (row) (getf row :partner)))))
+    (list :status status :checks checks :matches total :partners rows
+          :target-per-assignment (if hit (/ (getf hit :count) total) 0)
+          :target-per-partner (if hit (/ 1 (length legal)) 0))))
+
+(defun edge-match-profile (matches checks status partner-status)
+  (let ((counts (make-hash-table :test #'eq)) (partners nil))
+    (rhg.engine::charge-work :readouts (length matches))
+    (dolist (regs matches)
+      (let ((partner (aref regs 2)))
+        (unless (gethash partner counts) (push partner partners))
+        (incf (gethash partner counts 0))))
+    (summarize-edge-partners (loop for partner in (nreverse partners) collect (cons partner (gethash partner counts)))
+                             checks status partner-status)))
+
+(defun stage-profiled-edge (world payer actor anchor partner)
+  (nth-value 1 (call-with-edge-transaction world payer actor anchor
+                                           (lambda (tx)
+                                             (values nil (rhg.engine:tx-add-edge tx (list anchor 0) (list partner 0)))))))
+
+(defun profile-match-cap (world payer actor anchor contacts replacement)
+  (flet ((collect-profile ()
+           (let* ((program (rhg.engine::executable-program world (rhg.engine::vertex-at world actor) nil))
+                  (binders (length (rhg.engine::ribbon-program-binders program)))
+                  (bound (1+ (loop for depth from 1 to binders sum (expt (length contacts) depth))))
+                  (partner-status (make-hash-table :test #'eq)))
+             (assert (equal '(21 4 1 0 2 0) (coerce (rhg.engine::ribbon-program-code program) 'list)))
+             (multiple-value-bind (all status checks)
+                 (collect-edge-matches world payer actor anchor contacts :fuel bound :limit bound)
+               (assert (and (< checks bound) (< (length all) bound)))
+               (dolist (regs all)
+                 (let ((partner (aref regs 2)))
+                   (unless (gethash partner partner-status)
+                     (setf (gethash partner partner-status)
+                           (stage-profiled-edge world payer actor anchor partner)))))
+               (flet ((limited (limit)
+                        (multiple-value-bind (matches outcome searched)
+                            (collect-edge-matches world payer actor anchor contacts :limit limit)
+                          (assert (and (<= (length matches) (length all)) (every #'equalp matches all)))
+                          (edge-match-profile matches searched outcome partner-status))))
+                 (list :status :compared
+                       :native (limited 8) :check-budget (limited bound)
+                       :complete (edge-match-profile all checks status partner-status)))))))
+    (if replacement
+        (rhg.probes::call-with-flat-comparison-carrier world *identity* replacement #'collect-profile)
+        (collect-profile))))
+
+(defun projected-edge-groups (world payer actor anchor contacts program)
+  (let ((binders (mapcar #'rhg.engine::observed-instruction (rhg.engine::ribbon-program-binders program))))
+    (assert (member binders '(((3 1 2)) ((2 1 2) (2 1 3) (3 1 4)) ((3 1 2) (3 1 3) (3 1 4))) :test #'equal))
+    (assert (equal '((10 2 1 0) (10 2 2 0))
+                   (mapcar #'rhg.engine::observed-instruction (rhg.engine::ribbon-program-tests program))))
+    (assert (equal '(21 4 1 0 2 0) (coerce (rhg.engine::ribbon-program-code program) 'list)))
+    (unless (and (rhg.engine::vertex-port-p (rhg.engine::vertex-at world anchor) 0)
+                 (null (rhg.engine:port-edge world anchor 0)))
+      (return-from projected-edge-groups nil))
+    (rhg.engine::charge-work :readouts (length contacts))
+    (assert (= (length contacts) (length (remove-duplicates contacts))))
+    (let* ((primitives
+             (loop for ref in contacts for row = (rhg.engine::vertex-at world ref)
+                   when (and row (not (or (eq ref actor) (eq ref anchor) (rhg.engine::vertex-carrier row)))
+                             (rhg.engine::patches-local-p world payer (rhg.engine::vertex-patch row)))
+                     collect row))
+           (m (length primitives))
+           (restricted (= 2 (caar binders))))
+      (flet ((state-and-role-zero (row)
+               (and (zerop (rhg.engine::vertex-state row)) (zerop (rhg.engine::vertex-role row)))))
+        (let* ((candidates (if restricted (remove-if-not #'state-and-role-zero primitives) primitives))
+               (count (if (= 1 (length binders)) 1
+                          (* (max 0 (1- (length candidates))) (max 0 (- m 2))))))
+          (loop for row in candidates for ref = (rhg.engine::vertex-handle row)
+                when (and (plusp count) (null (rhg.engine:port-edge world ref 0))) collect (cons ref count)))))))
+
+(defun profile-match-projection (world payer actor anchor contacts replacement)
+  (flet ((collect-profile ()
+           (let* ((program (rhg.engine::executable-program world (rhg.engine::vertex-at world actor) nil))
+                  (groups (projected-edge-groups world payer actor anchor contacts program))
+                  (partner-status (make-hash-table :test #'eq)))
+             (dolist (group groups)
+               (setf (gethash (car group) partner-status) (stage-profiled-edge world payer actor anchor (car group))))
+             (let ((complete (summarize-edge-partners groups nil (if groups :matched :no-match) partner-status)))
+               (flet ((limited (limit)
+                        (multiple-value-bind (matches outcome checks)
+                            (collect-edge-matches world payer actor anchor contacts :limit limit)
+                          (let ((result (edge-match-profile matches checks outcome partner-status)))
+                            (dolist (row (getf result :partners))
+                              (let ((group (find (getf row :partner) (getf complete :partners) :test #'equal
+                                                 :key (lambda (entry) (getf entry :partner)))))
+                                (assert (and group (<= (getf row :count) (getf group :count))))))
+                            result))))
+                 (list :status :compared :native (limited 8)
+                       :check-budget (limited (1+ rhg.engine::+match-limit+)) :complete complete))))))
+    (if replacement
+        (rhg.probes::call-with-flat-comparison-carrier world *identity* replacement #'collect-profile)
+        (collect-profile))))
+
+(defun compare-cap-support (world payer actor anchor contacts bytes diagnostic)
+  (let* ((body (carrier-at world actor))
+         (descendant-bytes (coerce (rhg.engine:ribbon-bytes world actor) 'list))
+         (authored (rhg.probes::make-flat-comparison-carrier body bytes))
+         (unrestricted (rhg.probes::make-flat-comparison-carrier body (list* (first descendant-bytes) 3 3
+                                                                            (cdddr descendant-bytes)))))
+    (unless (and authored unrestricted)
+      (return-from compare-cap-support (list :status :baseline-unavailable)))
+    (assert (equal '(1 2 2 3) (subseq descendant-bytes 0 4)))
+    (append (compare-pair world payer actor anchor contacts bytes)
+            (list :profiles (list :authored (funcall diagnostic world payer actor anchor contacts authored)
+                                  :descendant (funcall diagnostic world payer actor anchor contacts nil)
+                                  :unrestricted (funcall diagnostic world payer actor anchor contacts unrestricted))))))
+
+(defun run-match-cap (world &key projection)
+  (let* ((diagnostic (if projection #'profile-match-projection #'profile-match-cap))
+         (report (run-native-window world :opening-epoch 35 :terminal-epoch 47
+                                         :type (if projection :e02-edge-match-projection :e02-edge-match-cap)
+                                         :cap (if projection +cap+ 2500000)
+                                         :comparison (lambda (world payer actor anchor contacts bytes)
+                                                       (compare-cap-support world payer actor anchor contacts bytes diagnostic)))))
+    (assert (= (getf report :terminal-checksum) 4293960817138223096))
+    (assert (= 17 (count-if (lambda (row) (getf row :pair)) (getf report :rows))))
+    report))
+
 (defun run-authored-baseline (world &key match-support)
   (let* ((catalog (opening-catalog world))
          (meter (rhg.engine:make-work-meter +cap+))
@@ -530,6 +663,8 @@
                           (run-native-window world :opening-epoch 35 :terminal-epoch 47
                                                    :comparison #'compare-native-support :type :e02-edge-forward-window))
                          ((equal arguments '("edge-origin")) (run-edge-origin world))
-                         (t (error "Expected no argument, matter, native, authored-baseline, match-support, forward-window, or edge-origin.")))))
+                         ((equal arguments '("match-cap")) (run-match-cap world))
+                         ((equal arguments '("match-projection")) (run-match-cap world :projection t))
+                         (t (error "Unrecognized E02 edge assay mode.")))))
       (write report :pretty nil))
     (terpri)))

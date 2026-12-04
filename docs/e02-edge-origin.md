@@ -37,3 +37,5 @@ The bond action reads the partner from register `V2`. In the ancestor, descendan
 All 85 input-by-encoding comparisons completed, using 111,910 of 347,170 work units. Separate committing replays confirmed all 330 outcomes and both paid copy events. The forward census and epoch 47 checksum matched the earlier run, and the origin report reproduced byte for byte.
 
 Local evidence is in `runs/e02-edge-origin-001/report.sexp`, with SHA-256 `9248abc3132a2b087aaed5415dbe57910ec3ccb81217af46ce46aadaeaa34859`.
+
+The complete match counts distinguish the effect of binder restrictions from the concentration caused by the search budget. [Match counts by partner](e02-edge-match-projection.md)

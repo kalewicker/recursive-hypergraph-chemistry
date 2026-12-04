@@ -288,6 +288,7 @@
         (checks 0)
         (exhausted nil)
         (matches nil)
+        (match-count 0)
         (bound-count 0)
         (buckets (make-array 7 :initial-element nil)))
     (setf (aref regs 0) self (aref regs 1) anchor)
@@ -302,7 +303,7 @@
                             (aref buckets depth))
                  (cond ((null binders)
                         (push (copy-seq regs) matches)
-                        (when (= (length matches) limit) (throw 'match-stop nil)))
+                        (when (= (incf match-count) limit) (throw 'match-stop nil)))
                        (t
                         (let* ((item (first binders))
                                (slot (first (rule-instruction-operands item))))
