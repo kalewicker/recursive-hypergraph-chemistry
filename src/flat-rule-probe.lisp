@@ -244,6 +244,82 @@
              (preview-flat-attempt world payer actor anchor contacts))
       (setf (rhg.util:prng-state prng) state))))
 
+(defun flat-port-zero-partner (anchor event)
+  "Read the partner of a single edge addition linking port zero on both endpoints."
+  (destructuring-bind (&optional edit &rest other-edits) (getf event :edge-effects)
+    (let ((ends (getf (getf edit :after) :endpoints)))
+      (when (and (null other-edits) (null (getf edit :before)) (= (length ends) 2)
+                 (every (lambda (end) (eql (second end) 0)) ends)
+                 (find anchor ends :key #'first :test #'equal))
+        (first (find-if-not (lambda (end) (equal anchor (first end))) ends))))))
+
+(defun preview-flat-edge (world payer actor anchor contacts replacement)
+  (multiple-value-bind (outcome event)
+      (preview-flat-comparison world payer actor anchor contacts replacement)
+    (rhg.engine::charge-work :readouts (+ 1 (length (getf event :edge-effects))))
+    (list :outcome outcome :partner (flat-port-zero-partner (rhg.engine::ref-identity anchor) event))))
+
+(defun call-with-flat-probe-transaction (world payer actor anchor function)
+  "Run a probe against one staged root transaction and refund its attempt fee."
+  (let* ((pool (aref (rhg.engine::world-patches world) payer))
+         (active (rhg.engine::patch-active pool))
+         (spent (rhg.engine::patch-spent pool)))
+    (multiple-value-bind (tx status) (rhg.engine:begin-tx world payer :actor actor :anchor anchor)
+      (unless tx (return-from call-with-flat-probe-transaction (values nil status 0)))
+      (unwind-protect
+           (funcall function tx)
+        (rhg.engine:abort-tx tx)
+        (setf (rhg.engine::patch-active pool) active
+              (rhg.engine::patch-spent pool) spent)))))
+
+(defun collect-flat-matches (world payer actor anchor contacts &key fuel (limit 8))
+  (call-with-flat-probe-transaction
+   world payer actor anchor
+   (lambda (tx)
+     (let ((program (rhg.engine::executable-program world (rhg.engine::vertex-at world actor) nil))
+           (overlay (rhg.engine::active-overlay tx)))
+       (if program
+           (rhg.engine::collect-matches world payer program actor anchor contacts :overlay overlay
+                                        :fuel (or fuel (rhg.engine::tx-overlay-match-left overlay)) :limit limit)
+           (values nil :invalid-carrier 0))))))
+
+(defun flat-match-witness-states (count native-state)
+  (let ((states (make-array count :initial-element nil)))
+    (loop for state below 256
+          unless (= state native-state)
+            do (let ((index (rhg.util:rng-below (rhg.util:make-prng state) count)))
+                 (unless (aref states index) (setf (aref states index) state))))
+    (coerce states 'list)))
+
+(defun preview-flat-match-support (world payer actor anchor contacts replacement)
+  "Preview one witness for each native matcher choice while restoring the opening state."
+  (let* ((rng (rhg.engine::world-prng world))
+         (native-state (rhg.util:prng-state rng)))
+    (flet ((sample-matches ()
+             (multiple-value-bind (matches outcome checks) (collect-flat-matches world payer actor anchor contacts)
+               (let* ((count (length matches))
+                      (native-index (when matches (rhg.util:rng-below (rhg.util:make-prng native-state) count)))
+                      (states (if matches (flat-match-witness-states count native-state)
+                                  (list (if (zerop native-state) 1 0))))
+                      (choices
+                        (loop for state in states for index from 0
+                              for choice = (list :index (when matches index) :state state)
+                              collect (if state
+                                          (progn (setf (rhg.util:prng-state rng) state)
+                                                 (append choice (preview-flat-edge world payer actor anchor contacts nil)))
+                                          (append choice (list :outcome :unwitnessed :partner nil))))))
+                 (list :status :compared :match-outcome outcome :checks checks :native-index native-index
+                       :matches (mapcar (lambda (regs) (map 'list #'rhg.engine::ref-identity regs)) matches)
+                       :choices choices)))))
+      (unwind-protect
+           (if replacement
+               (call-with-flat-comparison-carrier world (rhg.engine::ref-identity actor) replacement #'sample-matches)
+               (sample-matches))
+        (setf (rhg.util:prng-state rng) native-state)))))
+
+(defun flat-native-choice (cell)
+  (nth (or (getf cell :native-index) 0) (getf cell :choices)))
+
 (defun flat-root-change (event)
   "Describe paid root effects with carrier versions and syntax ancestry omitted."
   (flet ((physical-vertex (row)

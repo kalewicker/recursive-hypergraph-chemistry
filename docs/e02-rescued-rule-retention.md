@@ -27,3 +27,5 @@ Seed 106's last copied-rule edge committed at attempt 139,402. A supplemental co
 Branch setup used 1,147,339 of 2,000,000 work units. Independent replays verified all six opening and terminal checksums, the proposal and funding censuses, and all seven copied-rule edge commits. The four unmodified trajectories also reproduced their previous checksums. The follow-up report reproduced byte for byte. The supplemental late funding counter is the only difference from the initial report.
 
 Local evidence is in `runs/e02-rescued-rule-retention-002/report.sexp`, with SHA-256 `17bbd5357162063d8fe4be9bb26e56c790f67f6aea5a634e2c78a93bdef29129`.
+
+All 40 funded proposals were subsequently compared against the original `S2-BOND` rule on the same inputs. [Partner choice results](e02-rescued-partner-support.md)

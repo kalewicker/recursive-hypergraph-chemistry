@@ -40,25 +40,11 @@
 (defun carrier-at (world actor)
   (when actor (rhg.engine::vertex-carrier (rhg.engine::vertex-at world actor))))
 
-(defun port-zero-partner (anchor event)
-  (destructuring-bind (&optional edit &rest other-edits) (getf event :edge-effects)
-    (let ((ends (getf (getf edit :after) :endpoints)))
-      (when (and (null other-edits) (null (getf edit :before)) (= (length ends) 2)
-                 (every (lambda (end) (eql (second end) 0)) ends)
-                 (find anchor ends :key #'first :test #'equal))
-        (first (find-if-not (lambda (end) (equal anchor (first end))) ends))))))
-
-(defun preview-edge (world payer actor anchor contacts replacement)
-  (multiple-value-bind (outcome event)
-      (rhg.probes::preview-flat-comparison world payer actor anchor contacts replacement)
-    (rhg.engine::charge-work :readouts (+ 1 (length (getf event :edge-effects))))
-    (list :outcome outcome :partner (port-zero-partner (rhg.engine::ref-identity anchor) event))))
-
 (defun compare-pair (world payer actor anchor contacts authored)
   (let ((replacement (rhg.probes::make-flat-comparison-carrier (carrier-at world actor) authored)))
     (unless replacement (return-from compare-pair (list :status :baseline-unavailable)))
-    (list :status :compared :authored (preview-edge world payer actor anchor contacts replacement)
-          :descendant (preview-edge world payer actor anchor contacts nil))))
+    (list :status :compared :authored (rhg.probes::preview-flat-edge world payer actor anchor contacts replacement)
+          :descendant (rhg.probes::preview-flat-edge world payer actor anchor contacts nil))))
 
 (defun response-class (pair expected-authored expected-descendant)
   (let ((authored (getf (getf pair :authored) :partner))
@@ -214,7 +200,7 @@
                  (= (getf row :attempt) (getf event :attempt))
                  (= (getf row :payer) (getf event :payer))
                  (equal (getf row :anchor) (getf event :anchor))))
-    (port-zero-partner (getf row :anchor) event)))
+    (rhg.probes::flat-port-zero-partner (getf row :anchor) event)))
 
 (defun record-native-proposal (row actual event)
   (let* ((partner (native-edge-partner row actual event))
@@ -301,65 +287,6 @@
       (assert (= 9 (length (remove-duplicates entries :test #'equal :key (lambda (entry) (getf entry :encoding))))))
       entries)))
 
-(defun call-with-edge-transaction (world payer actor anchor function)
-  (let* ((pool (aref (rhg.engine::world-patches world) payer))
-         (active (rhg.engine::patch-active pool))
-         (spent (rhg.engine::patch-spent pool)))
-    (multiple-value-bind (tx status) (rhg.engine:begin-tx world payer :actor actor :anchor anchor)
-      (unless tx (return-from call-with-edge-transaction (values nil status 0)))
-      (unwind-protect
-           (funcall function tx)
-        (rhg.engine:abort-tx tx)
-        (setf (rhg.engine::patch-active pool) active
-              (rhg.engine::patch-spent pool) spent)))))
-
-(defun collect-edge-matches (world payer actor anchor contacts &key fuel (limit 8))
-  (call-with-edge-transaction
-   world payer actor anchor
-   (lambda (tx)
-     (let ((program (rhg.engine::executable-program world (rhg.engine::vertex-at world actor) nil))
-           (overlay (rhg.engine::active-overlay tx)))
-       (if program
-           (rhg.engine::collect-matches world payer program actor anchor contacts :overlay overlay
-                                        :fuel (or fuel (rhg.engine::tx-overlay-match-left overlay)) :limit limit)
-           (values nil :invalid-carrier 0))))))
-
-(defun match-witness-states (count native-state)
-  (let ((states (make-array count :initial-element nil)))
-    (loop for state below 256
-          unless (= state native-state)
-            do (let ((index (rhg.util:rng-below (rhg.util:make-prng state) count)))
-                 (unless (aref states index) (setf (aref states index) state))))
-    (coerce states 'list)))
-
-(defun preview-match-support (world payer actor anchor contacts replacement)
-  (let* ((rng (rhg.engine::world-prng world))
-         (native-state (rhg.util:prng-state rng)))
-    (flet ((sample-matches ()
-             (multiple-value-bind (matches outcome checks) (collect-edge-matches world payer actor anchor contacts)
-               (let* ((count (length matches))
-                      (native-index (when matches (rhg.util:rng-below (rhg.util:make-prng native-state) count)))
-                      (states (if matches (match-witness-states count native-state)
-                                  (list (if (zerop native-state) 1 0))))
-                      (choices
-                        (loop for state in states for index from 0
-                              for choice = (list :index (when matches index) :state state)
-                              collect (if state
-                                          (progn (setf (rhg.util:prng-state rng) state)
-                                                 (append choice (preview-edge world payer actor anchor contacts nil)))
-                                          (append choice (list :outcome :unwitnessed :partner nil))))))
-                 (list :status :compared :match-outcome outcome :checks checks :native-index native-index
-                       :matches (mapcar (lambda (regs) (map 'list #'rhg.engine::ref-identity regs)) matches)
-                       :choices choices)))))
-      (unwind-protect
-           (if replacement
-               (rhg.probes::call-with-flat-comparison-carrier world *identity* replacement #'sample-matches)
-               (sample-matches))
-        (setf (rhg.util:prng-state rng) native-state)))))
-
-(defun support-native-choice (cell)
-  (nth (or (getf cell :native-index) 0) (getf cell :choices)))
-
 (defun partner-probability (cell partner)
   (let ((choices (getf cell :choices)))
     (when (and choices (notany (lambda (choice) (eq (getf choice :outcome) :unwitnessed)) choices))
@@ -369,12 +296,12 @@
 (defun compare-native-support (world payer actor anchor contacts bytes)
   (let ((replacement (rhg.probes::make-flat-comparison-carrier (carrier-at world actor) bytes)))
     (unless replacement (return-from compare-native-support (list :status :baseline-unavailable)))
-    (let* ((authored (preview-match-support world payer actor anchor contacts replacement))
-           (descendant (preview-match-support world payer actor anchor contacts nil))
+    (let* ((authored (rhg.probes::preview-flat-match-support world payer actor anchor contacts replacement))
+           (descendant (rhg.probes::preview-flat-match-support world payer actor anchor contacts nil))
            (authored-p (partner-probability authored '(100 1)))
            (descendant-p (partner-probability descendant '(100 1))))
       (list :status (if (and authored-p descendant-p) :compared :incomplete)
-            :authored (support-native-choice authored) :descendant (support-native-choice descendant)
+            :authored (rhg.probes::flat-native-choice authored) :descendant (rhg.probes::flat-native-choice descendant)
             :target-probability (list :authored authored-p :descendant descendant-p)
             :support (list :authored authored :descendant descendant)))))
 
@@ -407,7 +334,7 @@
     (assert (equal live-bytes descendant))
     (flet ((probe (bytes)
              (let ((replacement (rhg.probes::make-flat-comparison-carrier body bytes)))
-               (if replacement (preview-match-support world payer actor anchor contacts replacement)
+               (if replacement (rhg.probes::preview-flat-match-support world payer actor anchor contacts replacement)
                    (list :status :baseline-unavailable)))))
       (let* ((sham (probe descendant))
              (parent (probe ancestor))
@@ -465,7 +392,7 @@
                              checks status partner-status)))
 
 (defun stage-profiled-edge (world payer actor anchor partner)
-  (nth-value 1 (call-with-edge-transaction world payer actor anchor
+  (nth-value 1 (rhg.probes::call-with-flat-probe-transaction world payer actor anchor
                                            (lambda (tx)
                                              (values nil (rhg.engine:tx-add-edge tx (list anchor 0) (list partner 0)))))))
 
@@ -477,7 +404,7 @@
                   (partner-status (make-hash-table :test #'eq)))
              (assert (equal '(21 4 1 0 2 0) (coerce (rhg.engine::ribbon-program-code program) 'list)))
              (multiple-value-bind (all status checks)
-                 (collect-edge-matches world payer actor anchor contacts :fuel bound :limit bound)
+                 (rhg.probes::collect-flat-matches world payer actor anchor contacts :fuel bound :limit bound)
                (assert (and (< checks bound) (< (length all) bound)))
                (dolist (regs all)
                  (let ((partner (aref regs 2)))
@@ -486,7 +413,7 @@
                            (stage-profiled-edge world payer actor anchor partner)))))
                (flet ((limited (limit)
                         (multiple-value-bind (matches outcome searched)
-                            (collect-edge-matches world payer actor anchor contacts :limit limit)
+                            (rhg.probes::collect-flat-matches world payer actor anchor contacts :limit limit)
                           (assert (and (<= (length matches) (length all)) (every #'equalp matches all)))
                           (edge-match-profile matches searched outcome partner-status))))
                  (list :status :compared
@@ -532,7 +459,7 @@
              (let ((complete (summarize-edge-partners groups nil (if groups :matched :no-match) partner-status)))
                (flet ((limited (limit)
                         (multiple-value-bind (matches outcome checks)
-                            (collect-edge-matches world payer actor anchor contacts :limit limit)
+                            (rhg.probes::collect-flat-matches world payer actor anchor contacts :limit limit)
                           (let ((result (edge-match-profile matches checks outcome partner-status)))
                             (dolist (row (getf result :partners))
                               (let ((group (find (getf row :partner) (getf complete :partners) :test #'equal
@@ -589,9 +516,9 @@
                                     (let ((replacement (when entry (rhg.probes::make-flat-comparison-carrier
                                                                     (carrier-at world actor) (getf entry :encoding)))))
                                       (cond ((and entry (null replacement)) (list :status :baseline-unavailable))
-                                            (match-support (preview-match-support world payer actor anchor contacts replacement))
+                                            (match-support (rhg.probes::preview-flat-match-support world payer actor anchor contacts replacement))
                                             (t (list* :status :compared
-                                                      (preview-edge world payer actor anchor contacts replacement)))))))
+                                                      (rhg.probes::preview-flat-edge world payer actor anchor contacts replacement)))))))
                                (rhg.engine:work-exhausted ()
                                  (setf exhausted t)
                                  (list :status :work-exhausted))))))
@@ -620,14 +547,14 @@
                    (let* ((partner (native-edge-partner row actual event))
                           (cells (getf row :cells))
                           (s2 (find :s2-bond cells :key (lambda (cell) (getf cell :name))))
-                          (s2-choice (if match-support (support-native-choice s2) s2)))
+                          (s2-choice (if match-support (rhg.probes::flat-native-choice s2) s2)))
                      (assert (equal '(100 1) partner))
                      (when (and s2-choice (not (eq (getf s2-choice :outcome) :unwitnessed))
                                 (eq (getf s2 :status) :compared))
                        (assert (and (eq (getf s2-choice :outcome) :would-commit)
                                     (equal (getf s2-choice :partner) s2-partner))))
                      (when match-support
-                       (let ((choice (support-native-choice (first cells))))
+                       (let ((choice (rhg.probes::flat-native-choice (first cells))))
                          (when (and choice (not (eq (getf choice :outcome) :unwitnessed)))
                            (assert (and (eq (getf choice :outcome) :would-commit)
                                         (equal (getf choice :partner) partner))))))

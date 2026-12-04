@@ -4,10 +4,11 @@
   (uiop:pathname-parent-directory-pathname (uiop:pathname-directory-pathname *load-truename*)))
 (let ((*standard-output* *error-output*))
   (asdf:load-asd (merge-pathnames "rhg.asd" *root*))
-  (asdf:load-system "rhg/engine"))
+  (asdf:load-system "rhg/probes"))
 
 (defconstant +cap+ 5000000)
 (defconstant +retention-setup-cap+ 2000000)
+(defconstant +partner-probe-cap+ 347170)
 (defconstant +upkeep-stride+ (* rhg.engine:+fast-epoch-attempts+ rhg.engine::+fast-epochs-per-upkeep+))
 (defparameter *roster* '((103 42) (103 169) (104 159) (104 187) (106 102) (106 255) (106 340)))
 (defparameter *rescued-roster* '((103 42) (104 187) (106 102)))
@@ -184,7 +185,28 @@
                    (find (getf event :anchor) endpoints :key #'first :test #'equal)))
       (list :attempt attempt :form form :payer (getf event :payer) :endpoints endpoints))))
 
-(defun follow-rescued-recipient (world identity)
+(defun edge-choice-summary (support)
+  (let ((choices (getf support :choices)) (counts (make-hash-table :test #'equal)))
+    (when (and choices (notany (lambda (choice) (eq :unwitnessed (getf choice :outcome))) choices))
+      (rhg.engine::charge-work :readouts (length choices))
+      (dolist (choice choices)
+        (when (getf choice :partner) (incf (gethash (getf choice :partner) counts 0))))
+      (list :edge-probability (/ (loop for count being the hash-values in counts sum count) (length choices))
+            :distinct-partners (hash-table-count counts)
+            :modal-partner-share (/ (loop for count being the hash-values in counts maximize count) (length choices))))))
+
+(defun compare-rescued-partners (world payer actor anchor contacts)
+  (let* ((row (rhg.engine::vertex-at world actor))
+         (replacement (rhg.probes::make-flat-comparison-carrier (rhg.engine::vertex-carrier row) *authored*)))
+    (unless replacement (return-from compare-rescued-partners (list :status :baseline-unavailable)))
+    (let* ((authored (rhg.probes::preview-flat-match-support world payer actor anchor contacts replacement))
+           (rescued (rhg.probes::preview-flat-match-support world payer actor anchor contacts nil))
+           (authored-summary (edge-choice-summary authored))
+           (rescued-summary (edge-choice-summary rescued)))
+      (list :status (if (and authored-summary rescued-summary) :compared :incomplete)
+            :authored authored :rescued rescued :authored-summary authored-summary :rescued-summary rescued-summary))))
+
+(defun follow-rescued-recipient (world identity &optional probe)
   (let* ((ref (root-ref world identity))
          (opening (rhg.engine::snapshot-checksum (rhg.engine::snapshot-world world)))
          (start (rhg.engine:world-attempt-clock world))
@@ -196,9 +218,8 @@
          (form opening-form) (first-single-loss nil) (first-family-loss nil)
          (boundaries nil) (transitions nil) (native-edges nil) (late-edges 0)
          (proposals 0) (copied-proposals 0) (eligible 0) (late-eligible 0)
-         (selected-form nil) (event nil))
+         (selected-form nil) (event nil) (comparison nil) (comparisons nil))
     (flet ((observe (payer actor anchor contacts)
-             (declare (ignore anchor contacts))
              (when (eq actor ref)
                (incf proposals)
                (when (copied-rule-form-p form)
@@ -208,17 +229,30 @@
                    (when (and (plusp matter) (>= active 4))
                      (incf eligible)
                      (when (> (rhg.engine:world-attempt-clock world) late-start)
-                       (incf late-eligible))))))))
+                       (incf late-eligible))
+                     (when probe
+                       (setf comparison (list* :attempt (rhg.engine:world-attempt-clock world)
+                                               :payer payer :anchor (rhg.engine::ref-identity anchor)
+                                               :active active :matter matter :form form
+                                               (funcall probe world payer actor anchor contacts))))))))))
       (rhg.engine:call-with-lineage
        world
        (lambda ()
          (loop for attempt from (1+ start) to deadline
-               do (setf selected-form nil event nil)
+               do (setf selected-form nil event nil comparison nil)
                   (let ((actual (rhg.engine:call-with-work-meter
                                  meter (lambda () (rhg.engine:step-world world :observe-root-proposal #'observe)))))
                     (when (and selected-form (eq actual :commit-ok))
                       (push (copied-edge-record event attempt selected-form) native-edges)
-                      (when (> attempt late-start) (incf late-edges))))
+                      (when (> attempt late-start) (incf late-edges)))
+                    (when comparison
+                      (let* ((partner (rhg.probes::flat-port-zero-partner (getf comparison :anchor) event))
+                             (expected (rhg.probes::flat-native-choice (getf comparison :rescued))))
+                        (when (eq :compared (getf comparison :status))
+                          (let ((outcome (getf expected :outcome)))
+                            (assert (eq actual (if (eq :would-commit outcome) :commit-ok outcome))))
+                          (assert (equal partner (getf expected :partner))))
+                        (push (list* :actual actual :native-partner partner comparison) comparisons))))
                   (let ((next-version (rhg.engine:ribbon-version world ref)))
                     (unless (eql next-version version)
                       (let ((next-form (recipient-form world ref)))
@@ -235,26 +269,42 @@
     (rhg.engine:validate-world world)
     (assert (eq form (recipient-form world ref)))
     (assert (= 20 (length boundaries)))
-    (list :status :complete :opening-checksum opening :opening-form opening-form :start start :deadline deadline
-          :at-deadline form :first-single-loss first-single-loss :first-family-loss first-family-loss
-          :proposals proposals :copied-proposals copied-proposals :eligible eligible :late-eligible late-eligible
-          :edges (nreverse native-edges) :late-edges late-edges :transitions (nreverse transitions)
-          :boundaries (nreverse boundaries) :production-work (rhg.engine:work-meter-total meter)
-          :terminal-checksum (rhg.engine::snapshot-checksum (rhg.engine::snapshot-world world)))))
+    (append (list :status :complete :opening-checksum opening :opening-form opening-form :start start :deadline deadline
+                  :at-deadline form :first-single-loss first-single-loss :first-family-loss first-family-loss
+                  :proposals proposals :copied-proposals copied-proposals :eligible eligible :late-eligible late-eligible
+                  :edges (nreverse native-edges) :late-edges late-edges :transitions (nreverse transitions)
+                  :boundaries (nreverse boundaries) :production-work (rhg.engine:work-meter-total meter)
+                  :terminal-checksum (rhg.engine::snapshot-checksum (rhg.engine::snapshot-world world)))
+            (when probe
+              (assert (= eligible (length comparisons)))
+              (list :comparisons (nreverse comparisons))))))
 
-(defun run-retention-panel (recurrence removal)
+(defun run-retention-panel (recurrence removal &optional reference)
   (let ((cases (remove-if-not (lambda (row) (getf (getf (getf row :cut) :copy) :exact-one-copy))
                               (getf removal :rows)))
         (meter (rhg.engine:make-work-meter +retention-setup-cap+))
-        (rows nil) (terminals nil) (exhausted nil))
+        (probe-meter (when reference (rhg.engine:make-work-meter +partner-probe-cap+)))
+        (rows nil) (terminals nil) (exhausted nil) (probe-exhausted nil))
     (assert (equal *rescued-roster* (mapcar (lambda (row) (list (getf row :seed) (getf row :attempt))) cases)))
-    (flet ((trial (image event before expected &optional cut)
+    (when reference
+      (assert (equal *rescued-roster* (getf reference :roster)))
+      (assert (equal '(9 6 25) (mapcar (lambda (row) (getf (getf row :cut) :eligible)) (getf reference :rows)))))
+    (labels ((probe (world payer actor anchor contacts)
+               (if probe-exhausted (list :status :unstarted)
+                   (handler-case
+                       (rhg.engine:call-with-work-meter probe-meter
+                        (lambda () (compare-rescued-partners world payer actor anchor contacts)))
+                     (rhg.engine:work-exhausted ()
+                       (setf probe-exhausted t)
+                       (list :status :work-exhausted)))))
+             (trial (image event before expected &optional cut)
              (if exhausted (list :status :unstarted)
                  (handler-case
                      (multiple-value-bind (result branch)
                          (rhg.engine:call-with-work-meter meter (lambda () (after-cut-copy image event before cut)))
                        (if (and branch (equal result expected))
-                           (follow-rescued-recipient branch (subseq (getf event :target) 0 2))
+                           (follow-rescued-recipient branch (subseq (getf event :target) 0 2)
+                                                     (when (and cut reference) #'probe))
                            (list :status :opening-mismatch :actual result)))
                    (rhg.engine:work-exhausted ()
                      (setf exhausted t)
@@ -282,17 +332,31 @@
             (assert (= checksum (getf arm :terminal-checksum)))
             (push (list seed checksum) terminals)))))
     (assert (equal (getf removal :native-terminals) (nreverse terminals)))
-    (list :type :e02-rescued-rule-retention :schema 1 :work-schema rhg.engine:+work-schema+
-          :roster *rescued-roster* :setup-cap +retention-setup-cap+ :setup-work (rhg.engine:work-meter-total meter)
-          :exhausted exhausted :rows (nreverse rows) :native-terminals (getf removal :native-terminals))))
+    (setf rows (nreverse rows))
+    (when reference
+      (loop for row in rows for prior in (getf reference :rows)
+            do (assert (equal (getf row :seed) (getf prior :seed)))
+               (dolist (arm '(:cut :sham))
+                 (when (eq :complete (getf (getf row arm) :status))
+                   (let ((base (copy-list (getf row arm))))
+                     (remf base :comparisons)
+                     (assert (equal base (getf prior arm))))))))
+    (append (list :type (if reference :e02-rescued-partner-support :e02-rescued-rule-retention)
+                  :schema 1 :work-schema rhg.engine:+work-schema+
+                  :roster *rescued-roster* :setup-cap +retention-setup-cap+ :setup-work (rhg.engine:work-meter-total meter)
+                  :exhausted exhausted :rows rows :native-terminals (getf removal :native-terminals))
+            (when reference
+              (list :comparison-cap +partner-probe-cap+ :comparison-work (rhg.engine:work-meter-total probe-meter)
+                    :comparison-exhausted probe-exhausted)))))
 
 (with-standard-io-syntax
   (let ((arguments (uiop:command-line-arguments)))
-    (write (if (equal "retention" (first arguments))
-               (destructuring-bind (mode recurrence-path removal-path) arguments
-                 (declare (ignore mode))
+    (write (if (member (first arguments) '("retention" "partner-support") :test #'equal)
+               (destructuring-bind (mode recurrence-path removal-path &optional reference-path) arguments
+                 (assert (eql (equal mode "partner-support") (not (null reference-path))))
                  (run-retention-panel (read-report recurrence-path :e02-binder-recurrence)
-                                      (read-report removal-path :e02-selector-edge-removal)))
+                                      (read-report removal-path :e02-selector-edge-removal)
+                                      (when reference-path (read-report reference-path :e02-rescued-rule-retention))))
                (destructuring-bind (recurrence-path screen-path) arguments
                  (run-panel (read-report recurrence-path :e02-binder-recurrence)
                             (read-report screen-path :e02-binder-copy-screen))))
