@@ -24,10 +24,12 @@ sbcl --noinform --script scripts/e02-selector-edge-removal.lisp response-followu
 
 ## Results
 
-None of the seven original edges was reachable at follow-up. The seed 103 recipient was inert. The seed 106 recipient still had the exact one-copy encoding at all six checkpoints, and its original anchors were all available. Neither encoding formed an edge at native balances.
+Neither rule staged a fresh copy of any original edge at follow-up. The seed 103 recipient was inert. The seed 106 recipient still had the exact one-copy encoding at all six checkpoints, and its original anchors were all available. Neither encoding formed an edge at native balances.
 
 Five of the six available anchors already had an edge at port zero. Both encodings returned `:no-match` there after resource support, as the vacancy guard requires. At the other checkpoint, follow-up attempt 328,325, recycling four active tokens was enough for both rules to stage edges. The rescued rule chose `(161 1)` on all eight matches. `S2-BOND` reached that partner on one of eight. The original partner `(172 1)` was outside both native-limit match lists. This is one late repeat of the concentration pattern with supplied energy and a different endpoint.
 
 The first report used a primitive-only anchor check and incorrectly excluded four carrier anchors. The corrected run kept the same seven inputs, checkpoints, resource conditions and cap. Both runs reproduced the same opening and terminal checksums. The corrected run used 2,057,639 of 3,000,000 work units. Independent replays verified all 38 comparison outcomes and both extended trajectory checksums. The corrected report reproduced byte for byte.
 
 Local evidence is in `runs/e02-rescued-response-followup-002/report.sexp`, with SHA-256 `f59e4a0d0b2250c63d42dcab602e87b508dba4f2e5a6e7dbb6fdf0cdbb0af614`. The first report remains in `runs/e02-rescued-response-followup-001/report.sexp`.
+
+A subsequent replay verified that all five occupied ports still held their original edges and tested re-creation after paid removal. [Late anchor access](e02-late-anchor-access.md)
