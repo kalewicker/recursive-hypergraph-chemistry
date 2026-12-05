@@ -28,3 +28,5 @@ The intact call sequence spent six active tokens and finished with bit zero. The
 Per-seed probe work ranged from 293,975 to 326,356 of the reserved 600,000 work units. Separate committing replays verified all 760 sham and suppression outcomes and all four native terminal checksums. The earlier expansion report and the new dependence report reproduced byte for byte.
 
 Local evidence is in `runs/e03-callee-dependence-001/report.sexp`, with SHA-256 `721e6f154e45ffc7f0e473046c930a0ad9f13722d4905a28afcbe4cbd3ad6ba2`.
+
+A subsequent fixture tested whether the same physical callee could contribute to two distinct caller programs and measured its material cost. [Shared callee results](e03-shared-callees.md)
