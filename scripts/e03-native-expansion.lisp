@@ -9,6 +9,7 @@
 (defconstant +terminal+ 65536)
 (defconstant +sample-stride+ 8)
 (defconstant +cap+ 347170)
+(defconstant +dependence-cap+ 600000)
 
 (defun opening-callers (world)
   (loop for row across (rhg.engine::entity-table-rows (rhg.engine::world-vertices world))
@@ -90,8 +91,99 @@
           :inventory (multiple-value-list (rhg.engine:physical-inventory world))
           :terminal-checksum (rhg.engine::snapshot-checksum (rhg.engine::snapshot-world world)))))
 
+(defun callee-action-test (world payer actor anchor contacts use bytes action-start intact)
+  (let* ((record (getf use :record))
+         (identity (subseq record 0 2))
+         (row (rhg.engine::row-at (rhg.engine::world-vertices world) (first identity))))
+    (unless (and row (rhg.engine::vertex-carrier row) (equal record (rhg.engine::carrier-identity row))
+                 (equalp bytes (rhg.engine:ribbon-bytes world (rhg.engine::vertex-handle row))))
+      (return-from callee-action-test (list :status :callee-unavailable :callee record)))
+    (let* ((body (rhg.engine::vertex-carrier row))
+           (returns (copy-seq bytes))
+           (sham (rhg.probes::make-flat-comparison-carrier body bytes))
+           (suppressed (rhg.probes::make-flat-comparison-carrier body (fill returns #x62 :start action-start))))
+      (unless (and sham suppressed)
+        (return-from callee-action-test (list :status :replacement-unavailable :callee record)))
+      (flet ((probe (replacement)
+               (rhg.probes::call-with-flat-comparison-carrier
+                world identity replacement (lambda () (preview-composition world payer actor anchor contacts nil)))))
+        (let* ((sham-result (probe sham))
+               (suppressed-result (probe suppressed))
+               (sham-valid (equal sham-result intact)))
+          (list :status (if sham-valid :compared :sham-mismatch) :callee record
+                :sham sham-result :suppressed suppressed-result))))))
+
+(defun compare-callee-actions (world payer actor anchor contacts registered)
+  (let* ((anchor-row (rhg.engine::vertex-at world anchor))
+         (intact (getf registered :calls)))
+    (destructuring-bind (first second) (getf registered :callee-uses)
+      (list :status :sampled :opening-bit (rhg.engine::vertex-state anchor-row) :opening-role (rhg.engine::vertex-role anchor-row)
+            :set (callee-action-test world payer actor anchor contacts first rhg.engine::*composition-set* 1 intact)
+            :flip-retag (callee-action-test world payer actor anchor contacts second rhg.engine::*composition-flip-retag* 3 intact)))))
+
+(defun run-dependence-seed (reference)
+  (let* ((seed (getf reference :seed))
+         (world (rhg.engine::make-e03-smoke-world seed))
+         (meter (rhg.engine:make-work-meter +dependence-cap+))
+         (rows nil) (exhausted nil))
+    (flet ((probe (payer actor anchor contacts registered)
+             (if exhausted (list :status :unstarted)
+                 (handler-case
+                     (rhg.engine:call-with-work-meter
+                      meter (lambda () (compare-callee-actions world payer actor anchor contacts registered)))
+                   (rhg.engine:work-exhausted ()
+                     (setf exhausted t)
+                     (list :status :work-exhausted))))))
+      (dolist (registered (getf reference :rows))
+        (when (and (eq :would-commit (getf (getf registered :calls) :outcome))
+                   (eq :would-commit (getf (getf registered :expanded) :outcome)))
+          (let ((attempt (getf registered :attempt)) (sample nil) (actual nil) (event nil))
+            (rhg.engine:run-world world (1- attempt))
+            (rhg.engine:call-with-lineage
+             world
+             (lambda ()
+               (setf actual (rhg.engine:step-world
+                             world :observe-root-proposal
+                             (lambda (payer actor anchor contacts)
+                               (assert (and (= attempt (rhg.engine:world-attempt-clock world))
+                                            (= (getf registered :matcher) (rhg.engine::world-prng-state world))
+                                            (= payer (getf registered :payer))
+                                            (equal (getf registered :actor) (rhg.engine::ref-identity actor))
+                                            (equal (getf registered :anchor) (rhg.engine::ref-identity anchor))
+                                            (= (getf registered :active) (nth-value 1 (rhg.engine:patch-balances world payer)))))
+                               (setf sample (probe payer actor anchor contacts registered))))))
+             :rule-uses t :window 0 :emit (lambda (record) (setf event record)))
+            (let ((native (record-comparison world (list :status :compared :calls (getf registered :calls)) actual event)))
+              (assert (and (= 2 (length (getf native :callee-uses)))
+                           (equal (getf native :callee-uses) (getf registered :callee-uses))))
+              (push (list* :attempt attempt :actor (getf registered :actor) :anchor (getf registered :anchor)
+                           :active (getf registered :active) :intact (getf registered :calls) sample) rows))))))
+    (rhg.engine:run-world world +terminal+)
+    (rhg.engine:validate-world world)
+    (let ((terminal (rhg.engine::snapshot-checksum (rhg.engine::snapshot-world world))))
+      (assert (= terminal (getf reference :terminal-checksum)))
+      (list :seed seed :comparison-work (rhg.engine:work-meter-total meter) :exhausted exhausted
+            :rows (nreverse rows) :terminal-checksum terminal))))
+
+(defun run-callee-dependence (path)
+  (let* ((reference (with-open-file (input path) (let ((*read-eval* nil)) (read input))))
+         (arms (getf reference :arms)))
+    (assert (and (eq :e03-native-expansion (getf reference :type)) (eql 1 (getf reference :schema))
+                 (= +terminal+ (getf reference :terminal-attempt))
+                 (equal '(101 102 103 104) (mapcar (lambda (arm) (getf arm :seed)) arms))))
+    (let ((results (mapcar #'run-dependence-seed arms)))
+      (assert (equal '(46 49 50 45) (mapcar (lambda (arm) (length (getf arm :rows))) results)))
+      (list :type :e03-callee-dependence :schema 1 :work-schema rhg.engine:+work-schema+
+            :terminal-attempt +terminal+ :cap +dependence-cap+ :arms results))))
+
 (with-standard-io-syntax
-  (write (list :type :e03-native-expansion :schema 1 :work-schema rhg.engine:+work-schema+
-               :terminal-attempt +terminal+ :sample-stride +sample-stride+ :cap +cap+
-               :arms (mapcar #'run-seed '(101 102 103 104))) :pretty nil)
+  (let ((arguments (uiop:command-line-arguments)))
+    (write (cond ((null arguments)
+                  (list :type :e03-native-expansion :schema 1 :work-schema rhg.engine:+work-schema+
+                        :terminal-attempt +terminal+ :sample-stride +sample-stride+ :cap +cap+
+                        :arms (mapcar #'run-seed '(101 102 103 104))))
+                 ((and (= 2 (length arguments)) (equal "callee-dependence" (first arguments)))
+                  (run-callee-dependence (second arguments)))
+                 (t (error "Expected no arguments or callee-dependence with a native expansion report.")))
+           :pretty nil))
   (terpri))

@@ -30,3 +30,5 @@ The final matcher states differed in 211 comparisons, including all 190 joint co
 Independent replay reconstructed the complete proposal census and verified 502 outcomes on committing copies and all four terminal checksums. The earlier three-arm engineering CSV and the new report each reproduced byte for byte. A read error in the first script attempt occurred before any world advanced.
 
 Local evidence is in `runs/e03-native-expansion-002/report.sexp`, with SHA-256 `f37b5f869c50fb4afdb2ac57a1ded41f5a9747b7789054b08fc4709bc282dc09`.
+
+The 190 joint-commit inputs were used to isolate the contribution of each authored callee with same-length chain shams. [Callee dependence](e03-callee-dependence.md)
