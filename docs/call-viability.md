@@ -26,3 +26,5 @@ sbcl --noinform --script scripts/call-viability.lisp
 ```
 
 The registered Git tree was `3d2996b4a6afb854a371de06bae9fd751e0a21cb`, preserved in source commit `4ae5065dd40d207e56b42e4135c2d035db30f8b9`. A separate read of the saved CSV verified the assigned roster, attempt counts, and paired summary rows. Local run evidence is in `runs/e03-t1-001/`. The `panel.csv` SHA-256 is `3c6df88ecd1476777d68b57fbbaf2d72dbcb3ef269493749cc27eaf3ac46d4c9`.
+
+A later assay compared the two authored encodings on the same native proposals and measured their graph, energy and matcher-state effects. [Matched proposal assay](e03-native-expansion.md)

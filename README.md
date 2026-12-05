@@ -31,6 +31,8 @@ E01 reports attempt outcomes and physical inventory in the order atoms, edges, s
 
 The M3 fixtures exercise self-modification, splicing, decoder behavior, and the provenance of committed edits. The E02 engineering profile supplies all nine B1 seeds. In the E02 profile, six are executable and the three hierarchy/interface seeds remain inert. The [ribbon viability report](docs/ribbon-viability.md) has the F23 and T1 results and describes the remaining work for the causal E02 comparison.
 
+The E02 binder case establishes a change in partner choice under bounded matching and distinguishes persistence of an existing edge from the ability to re-create it. Exact unassisted recurrence was absent in four fresh seed pairs. The broader retained-novelty endpoint remains open. [Binder recurrence](docs/e02-binder-recurrence.md) · [Late partner reachability](docs/e02-late-partner-reachability.md)
+
 ```sh
 sbcl --noinform --script scripts/rhg.lisp run --config configs/E02.sexp
 sbcl --noinform --script scripts/ribbon-viability.lisp f23
@@ -52,6 +54,8 @@ sbcl --noinform --script scripts/rhg.lisp run --config configs/E05.sexp
 The [M4.5 viability report](docs/physics-viability.md) records the full B1 seed sweep, fossil controls, and decoder assay. The registered gates passed at 21 upkeep epochs. The reference uses the existing v0.2 costs, 64 U per source per fast epoch, and strict decoding.
 
 M5 adds paid calls between physical ribbons in the same scope. The E03 smoke manifest supplies authored callers and callees. Set `:cache nil` to decode on demand or `:composition :expanded` to run the literal expansion. The [E03 engineering report](docs/call-viability.md) records the fixture and cache replay results.
+
+The matched E03 assay compares calls and literal expansion on the same native proposals, including the two-token call overhead and the difference in matcher states. [Matched proposal results](docs/e03-native-expansion.md)
 
 ```sh
 sbcl --noinform --script scripts/rhg.lisp run --config configs/E03.sexp

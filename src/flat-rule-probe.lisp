@@ -233,16 +233,17 @@
       (setf (aref rows index) original))))
 
 (defun preview-flat-comparison (world payer actor anchor contacts replacement)
-  "Preview the selected root proposal, optionally with a replacement, and restore its matcher seed."
+  "Preview the selected root proposal and return the trial's final matcher state before restoring it."
   (let* ((prng (rhg.engine::world-prng world))
          (state (rhg.util:prng-state prng)))
-    (unwind-protect
-         (if replacement
-             (call-with-flat-comparison-carrier
-              world (rhg.engine::ref-identity actor) replacement
-              (lambda () (preview-flat-attempt world payer actor anchor contacts)))
-             (preview-flat-attempt world payer actor anchor contacts))
-      (setf (rhg.util:prng-state prng) state))))
+    (flet ((preview ()
+             (multiple-value-bind (status event) (preview-flat-attempt world payer actor anchor contacts)
+               (values status event (rhg.util:prng-state prng)))))
+      (unwind-protect
+           (if replacement
+               (call-with-flat-comparison-carrier world (rhg.engine::ref-identity actor) replacement #'preview)
+               (preview))
+        (setf (rhg.util:prng-state prng) state)))))
 
 (defun flat-port-zero-partner (anchor event)
   "Read the partner of a single edge addition linking port zero on both endpoints."
