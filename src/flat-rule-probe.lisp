@@ -326,6 +326,59 @@
       (/ (count partner choices :test #'equal :key (lambda (choice) (getf choice :partner)))
          (length choices)))))
 
+(defun summarize-flat-partners (groups checks status partner-status target)
+  (let* ((rows (loop for (partner . count) in groups
+                     collect (list :partner (rhg.engine::ref-identity partner) :count count
+                                   :status (gethash partner partner-status))))
+         (total (loop for row in rows sum (getf row :count)))
+         (legal (remove-if-not (lambda (row) (eq (getf row :status) :staged)) rows))
+         (hit (find target legal :test #'equal :key (lambda (row) (getf row :partner)))))
+    (list :status status :checks checks :matches total :partners rows
+          :target-per-assignment (if hit (/ (getf hit :count) total) 0)
+          :target-per-partner (if hit (/ 1 (length legal)) 0))))
+
+(defun flat-edge-match-profile (matches checks status partner-status target)
+  (let ((counts (make-hash-table :test #'eq)) (partners nil))
+    (rhg.engine::charge-work :readouts (length matches))
+    (dolist (regs matches)
+      (let ((partner (aref regs 2)))
+        (unless (gethash partner counts) (push partner partners))
+        (incf (gethash partner counts 0))))
+    (summarize-flat-partners (loop for partner in (nreverse partners) collect (cons partner (gethash partner counts)))
+                             checks status partner-status target)))
+
+(defun stage-flat-profiled-edge (world payer actor anchor partner)
+  (nth-value 1 (call-with-flat-probe-transaction world payer actor anchor
+                                           (lambda (tx)
+                                             (values nil (rhg.engine:tx-add-edge tx (list anchor 0) (list partner 0)))))))
+
+(defun profile-flat-edge-cap (world payer actor anchor contacts replacement target)
+  (flet ((collect-profile ()
+           (let* ((program (rhg.engine::executable-program world (rhg.engine::vertex-at world actor) nil))
+                  (binders (length (rhg.engine::ribbon-program-binders program)))
+                  (bound (1+ (loop for depth from 1 to binders sum (expt (length contacts) depth))))
+                  (partner-status (make-hash-table :test #'eq)))
+             (assert (equal '(21 4 1 0 2 0) (coerce (rhg.engine::ribbon-program-code program) 'list)))
+             (multiple-value-bind (all status checks)
+                 (collect-flat-matches world payer actor anchor contacts :fuel bound :limit bound)
+               (assert (and (< checks bound) (< (length all) bound)))
+               (dolist (regs all)
+                 (let ((partner (aref regs 2)))
+                   (unless (gethash partner partner-status)
+                     (setf (gethash partner partner-status)
+                           (stage-flat-profiled-edge world payer actor anchor partner)))))
+               (flet ((limited (limit)
+                        (multiple-value-bind (matches outcome searched)
+                            (collect-flat-matches world payer actor anchor contacts :limit limit)
+                          (assert (and (<= (length matches) (length all)) (every #'equalp matches all)))
+                          (flat-edge-match-profile matches searched outcome partner-status target))))
+                 (list :status :compared
+                       :native (limited 8) :check-budget (limited bound)
+                       :complete (flat-edge-match-profile all checks status partner-status target)))))))
+    (if replacement
+        (call-with-flat-comparison-carrier world (rhg.engine::ref-identity actor) replacement #'collect-profile)
+        (collect-profile))))
+
 (defun flat-root-change (event)
   "Describe paid root effects with carrier versions and syntax ancestry omitted."
   (flet ((physical-vertex (row)

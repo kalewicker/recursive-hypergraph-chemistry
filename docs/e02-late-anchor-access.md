@@ -31,3 +31,5 @@ The rescued rule re-created the original edge on all eight matches in two contex
 The probes used 3,161,304 of 4,000,000 work units. Independent replay verified all 90 committing trial outcomes, both unmodified trajectory checksums and the five uninterrupted edge lifetimes. The final report reproduced byte for byte. The supplemental continuity fields are the only additions to the initial report.
 
 Local evidence is in `runs/e02-late-anchor-access-002/report.sexp`, with SHA-256 `e2a0baf239160a1eccafbff6b7f328601f4183a53af2652ae8a382aa1de134bf`.
+
+A complete-search follow-up confirmed that both rules could re-create all five original edges and tested their sensitivity to contact order. [Partner reachability](e02-late-partner-reachability.md)
